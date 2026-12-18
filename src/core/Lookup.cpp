@@ -480,6 +480,11 @@ Catalog::_GetJson(const std::string& url, json& value, std::string& error,
 		value = json();
 		return true;
 	}
+	if (response.status == 503 || response.status == 429) {
+		error = musicBrainz ? "MusicBrainz is busy just now: try again in a minute"
+			: "the catalogue is busy just now: try again in a minute";
+		return false;
+	}
 	if (!response.Ok()) {
 		error = "the server answered " + std::to_string(response.status);
 		return false;

@@ -165,6 +165,7 @@ struct Decoder {
 	BMessenger target;
 	std::string lastCode;
 	int agreeing = 0;
+	bigtime_t lastReadTime = 0;
 	std::atomic<bool> paused { false };
 
 	static status_t Run(void* data)
@@ -193,15 +194,25 @@ struct Decoder {
 			// A code read on several lines is trusted at once; one read on a
 			// single line must be seen in two frames.
 			std::string code = result.text;
-			if (code == self->lastCode)
+			bigtime_t now = system_time();
+			if (code == self->lastCode && now - self->lastReadTime < 1500000)
 				self->agreeing++;
 			else {
 				self->lastCode = code;
 				self->agreeing = 1;
 			}
-			ScanLog("read %s %s on %d line(s), %dx%d", BarcodeFormatName(result.format),
-				code.c_str(), result.lines, image.width, image.height);
-			if (result.lines >= 2 || self->agreeing >= 2) {
+			self->lastReadTime = now;
+			if (self->agreeing == 1) {
+				ScanLog("read %s %s on %d line(s), %dx%d",
+					BarcodeFormatName(result.format), code.c_str(), result.lines,
+					image.width, image.height);
+			}
+			// Short codes (UPC-E, EAN-8) carry little checking, and random
+			// texture passes now and then: they must be seen in three frames.
+			bool shortCode = result.format == BarcodeFormat::UPCE
+				|| result.format == BarcodeFormat::EAN8;
+			if (shortCode ? self->agreeing >= 3
+					: (result.lines >= 2 || self->agreeing >= 2)) {
 				BMessage found(kMsgCodeFound);
 				found.AddString("code", result.format == BarcodeFormat::UPCE
 					? result.UpcA().c_str() : code.c_str());
@@ -542,6 +553,10 @@ ScanWindow::_Analyze()
 					GrayImage gray;
 					ToGray(clear, gray);
 					BarcodeResult result = DecodeStill(gray);
+					if ((result.format == BarcodeFormat::UPCE
+							|| result.format == BarcodeFormat::EAN8)
+						&& result.lines < 3)
+						result = BarcodeResult();	// too likely a false read
 					ScanLog("held still: %dx%d picture, %s%s", gray.width,
 						gray.height, result.IsValid() ? "read " : "no code read",
 						result.IsValid() ? result.text.c_str() : "");
@@ -557,7 +572,9 @@ ScanWindow::_Analyze()
 					BMessenger(this).SendMessage(&message);
 				}
 			}
-			if (reading.progress < 0.2)
+			// Another picture once something has moved: not again and again
+			// of a still room as the camera's noise lets the meter dip.
+			if (reading.progress < 0.2 && reading.motion > 15)
 				captures = 0;
 		}
 
@@ -645,8 +662,14 @@ ScanWindow::_Candidates(BMessage* message)
 		_SetMode(kResult);
 		ScanLog("nothing found for %s: %s", fCode.c_str(),
 			error != nullptr && error[0] != '\0' ? error : "no match");
-		BString status(B_TRANSLATE("Nothing found for %code%"));
+		bool failed = error != nullptr && error[0] != '\0';
+		BString status(failed ? B_TRANSLATE("Could not look up %code%")
+			: B_TRANSLATE("Nothing found for %code%"));
 		status.ReplaceFirst("%code%", fCode.c_str());
+		// The lookup failed rather than found nothing: let the same item
+		// be scanned again at once.
+		if (failed)
+			fLastCode.clear();
 		_SetStatus(status.String(), error != nullptr && error[0] != '\0' ? error
 			: B_TRANSLATE("Find it by its title instead, or try the next item."));
 		_Resume();
@@ -876,9 +899,10 @@ ScanWindow::MessageReceived(BMessage* message)
 					unlink(from.c_str());
 			}
 			if (fMode == kScanning) {
-				_SetStatus(B_TRANSLATE("No barcode in view"),
-					B_TRANSLATE("Turn the item to show its barcode, closer to the "
-						"camera - or find it by its title."));
+				_SetStatus(B_TRANSLATE("No barcode read"),
+					B_TRANSLATE("Show the barcode printed on the item (12 or 13 "
+						"digits), not a shop's price sticker. Blurred? Hold it a "
+						"little further away - or find it by its title."));
 			}
 			break;
 		}
