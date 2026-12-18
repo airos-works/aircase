@@ -15,6 +15,7 @@
 
 #include "AddWindow.h"
 #include "ImageCache.h"
+#include "DiscogsWindow.h"
 #include "Librarian.h"
 #include "MainWindow.h"
 #include "Messages.h"
@@ -63,6 +64,9 @@ App::App()
 	_LoadSettings();
 	fLibrarian = new Librarian(*fLibrary);
 	fLibrarian->Run();
+	BMessage token(kMsgSetDiscogsToken);
+	token.AddString("token", DiscogsToken().c_str());
+	BMessenger(fLibrarian).SendMessage(&token);
 }
 
 
@@ -70,6 +74,19 @@ App::~App()
 {
 	if (fLibrarian != nullptr && fLibrarian->Lock())
 		fLibrarian->Quit();
+}
+
+
+std::string
+App::DiscogsToken() const
+{
+	const char* override = getenv("AIRCASE_DISCOGS_TOKEN");
+	if (override != nullptr && override[0] != '\0')
+		return override;
+	auto token = fSettings.find("discogsToken");
+	if (token != fSettings.end() && token->is_string())
+		return token->get<std::string>();
+	return std::string();
 }
 
 
@@ -381,6 +398,33 @@ App::MessageReceived(BMessage* message)
 		case kMsgScan:
 			ShowScanner();
 			break;
+		case kMsgDiscogs:
+		{
+			BWindow* window = fDiscogsWindow.IsValid() ? nullptr
+				: new DiscogsWindow(DiscogsToken());
+			if (window != nullptr) {
+				fDiscogsWindow = BMessenger(window);
+				window->Show();
+			} else {
+				BWindow* open = nullptr;
+				fDiscogsWindow.Target((BLooper**)&open);
+				if (open != nullptr && open->Lock()) {
+					open->Activate();
+					open->Unlock();
+				}
+			}
+			break;
+		}
+		case kMsgSetDiscogsToken:
+		{
+			std::string token = Trim(message->GetString("token", ""));
+			fSettings["discogsToken"] = token;
+			_SaveSettings();
+			BMessage forward(kMsgSetDiscogsToken);
+			forward.AddString("token", DiscogsToken().c_str());
+			BMessenger(fLibrarian).SendMessage(&forward);
+			break;
+		}
 		case kMsgAddByHand:
 			ShowAddWindow();
 			break;

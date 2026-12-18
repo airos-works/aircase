@@ -50,6 +50,8 @@ public:
 	void SetSetting(const std::string& key, const json& value);
 
 	static std::string LibraryDirectory();
+	// The user's Discogs access token (AIRCASE_DISCOGS_TOKEN overrides).
+	std::string DiscogsToken() const;
 	// While quitting, windows agree to close.
 	bool IsQuitting() const { return fQuitting; }
 
@@ -65,6 +67,7 @@ private:
 	MainWindow* fMainWindow;
 	BMessenger fScanWindow;
 	BMessenger fAddWindow;
+	BMessenger fDiscogsWindow;
 	json fSettings;
 	bool fQuitting;
 };

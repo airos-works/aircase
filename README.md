@@ -44,8 +44,14 @@ MiniDiscs and books, standing on wooden shelves.
 | Album covers | [Cover Art Archive](https://coverartarchive.org) |
 | Books by ISBN or title, contents, covers, authors | [Open Library](https://openlibrary.org) |
 | Artist and author biographies and photos | [Wikidata](https://www.wikidata.org) → [Wikipedia](https://www.wikipedia.org) |
+| Pressings MusicBrainz does not list (optional) | [Discogs](https://www.discogs.com), with your personal access token |
 
-No account or API key is needed. The catalogue is kept in
+No account or API key is needed. Discogs lists many more pressings of
+records and tapes; to use it, generate a personal access token on
+discogs.com (Settings › Developers) and enter it in **Discogs account…**
+in airCase's menu. It is asked when MusicBrainz has no such edition (or
+is busy), and MusicBrainz's copy of the album still gives the track
+lengths and the artist's story. The catalogue is kept in
 `~/config/settings/airCase/library.json`, with its pictures in `images/`
 next to it. The descriptive text is the services' (CC BY-SA for Wikipedia,
 CC0 for MusicBrainz and Open Library data).

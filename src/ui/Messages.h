@@ -22,6 +22,8 @@ enum {
 	kMsgRemoveItem		= 'remv',	// "id"
 	kMsgRefreshItem		= 'rfsh',	// "id": fetch the details again
 	kMsgAbout			= 'abut',
+	kMsgDiscogs			= 'dcgs',	// the Discogs account window
+	kMsgSetDiscogsToken	= 'dtok',	// "token": to the application and librarian
 	kMsgTick			= 'tick',	// animation frames
 
 	// Library notifications, sent to the windows by the application.

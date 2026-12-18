@@ -122,6 +122,9 @@ LanguageName(const std::string& code)
 // MusicBrainz: one request a second for the whole program.
 std::mutex sMusicBrainzLock;
 std::chrono::steady_clock::time_point sLastMusicBrainz;
+// Discogs allows sixty requests a minute with a token.
+std::mutex sDiscogsLock;
+std::chrono::steady_clock::time_point sLastDiscogs;
 
 }	// namespace
 
@@ -139,6 +142,7 @@ Endpoints::WithBase(const std::string& base)
 	endpoints.openLibraryCovers = base + "/olcovers";
 	endpoints.wikidata = base + "/wikidata/w/api.php";
 	endpoints.wikipedia = base + "/wikipedia/%s/api/rest_v1";
+	endpoints.discogs = base + "/discogs";
 	return endpoints;
 }
 
@@ -429,6 +433,378 @@ AlbumsAsOtherEdition(std::vector<Candidate>& releases, MediaType type,
 }
 
 
+std::string
+DiscogsName(const std::string& name)
+{
+	std::string text = Trim(name);
+	// Artists who share a name are numbered; an asterisk marks a name as
+	// credited rather than the artist's own.
+	if (!text.empty() && text.back() == '*')
+		text.pop_back();
+	size_t open = text.rfind(" (");
+	if (open != std::string::npos && text.back() == ')') {
+		bool digits = open + 2 < text.size() - 1;
+		for (size_t i = open + 2; i + 1 < text.size(); i++) {
+			if (!isdigit((unsigned char)text[i]))
+				digits = false;
+		}
+		if (digits)
+			text.erase(open);
+	}
+	return Trim(text);
+}
+
+
+std::string
+DiscogsText(const std::string& text)
+{
+	// [a=Name], [l=Label], [url=...]text[/url], [b]...[/b], [a123456]
+	std::string out;
+	for (size_t i = 0; i < text.size(); i++) {
+		if (text[i] != '[') {
+			out += text[i];
+			continue;
+		}
+		size_t close = text.find(']', i);
+		if (close == std::string::npos) {
+			out += text.substr(i);
+			break;
+		}
+		std::string tag = text.substr(i + 1, close - i - 1);
+		if (tag.size() > 2 && tag[1] == '=' && strchr("alm", tag[0]) != nullptr)
+			out += DiscogsName(tag.substr(2));
+		i = close;
+	}
+	// Leftover blank lines from removed markup.
+	std::string clean;
+	int newlines = 0;
+	for (char c : out) {
+		if (c == '\r')
+			continue;
+		newlines = c == '\n' ? newlines + 1 : 0;
+		if (newlines <= 2)
+			clean += c;
+	}
+	return Trim(clean);
+}
+
+
+int64_t
+ParseDuration(const std::string& text)
+{
+	int64_t total = 0;
+	int parts = 0;
+	std::string number;
+	for (char c : Trim(text) + ":") {
+		if (isdigit((unsigned char)c))
+			number += c;
+		else if (c == ':' || c == '.') {
+			if (number.empty() || number.size() > 3)
+				return 0;
+			total = total * 60 + atoll(number.c_str());
+			number.clear();
+			parts++;
+		} else
+			return 0;
+	}
+	if (parts < 2 || parts > 3)
+		return 0;
+	return total * 1000;
+}
+
+
+namespace {
+
+MediaType
+DiscogsType(const json& formats, bool& known)
+{
+	known = false;
+	MediaType type = MediaType::CD;
+	if (!formats.is_array())
+		return type;
+	for (const json& format : formats) {
+		std::string name = format.is_string() ? format.get<std::string>()
+			: Str(format, "name");
+		if (MediaTypeFromFormat(name, type)) {
+			known = true;
+			return type;
+		}
+	}
+	return MediaType::CD;
+}
+
+
+std::string
+DigitsOnly(const std::string& text)
+{
+	std::string digits;
+	for (char c : text) {
+		if (isdigit((unsigned char)c))
+			digits += c;
+		else if (c != ' ' && c != '-' && c != '.')
+			return std::string();
+	}
+	return digits;
+}
+
+}	// namespace
+
+
+void
+CandidatesFromDiscogsSearch(const json& document, const std::string& code,
+	int type, std::vector<Candidate>& found)
+{
+	const json& results = Member(document, "results");
+	if (!results.is_array())
+		return;
+	std::set<std::string> seen;
+	for (const json& result : results) {
+		int64_t id = Int(result, "id");
+		if (id <= 0)
+			continue;
+		Candidate candidate;
+		MediaItem& item = candidate.item;
+		bool known = false;
+		item.type = DiscogsType(Member(result, "format"), known);
+		if (!known || (type >= 0 && (int)item.type != type))
+			continue;
+		if (!code.empty()) {
+			// The search also finds codes that merely look alike.
+			const json& codes = Member(result, "barcode");
+			bool same = false;
+			if (codes.is_array()) {
+				for (const json& value : codes) {
+					if (value.is_string() && SameBarcode(
+							DigitsOnly(value.get<std::string>()), code))
+						same = true;
+				}
+			}
+			if (!same)
+				continue;
+			item.barcode = code;
+		}
+		// "Artist - Title"
+		std::string title = Str(result, "title");
+		size_t dash = title.find(" - ");
+		if (dash != std::string::npos) {
+			item.creator = DiscogsName(title.substr(0, dash));
+			item.title = Trim(title.substr(dash + 3));
+		} else
+			item.title = title;
+		item.released = Str(result, "year");
+		item.country = Str(result, "country");
+		const json& labels = Member(result, "label");
+		if (labels.is_array() && !labels.empty() && labels[0].is_string())
+			item.label = DiscogsName(labels[0].get<std::string>());
+		item.catalogNumber = Str(result, "catno");
+		if (ToLower(item.catalogNumber) == "none")
+			item.catalogNumber.clear();
+		std::vector<std::string> formats;
+		const json& format = Member(result, "format");
+		if (format.is_array()) {
+			for (const json& part : format) {
+				if (part.is_string() && formats.size() < 3)
+					formats.push_back(part.get<std::string>());
+			}
+		}
+		item.format = formats.empty() ? std::string() : formats[0];
+		item.source = "discogs:" + std::to_string(id);
+		item.sourceUrl = "https://www.discogs.com/release/" + std::to_string(id);
+		item.coverUrl = Str(result, "cover_image");
+		if (item.coverUrl.find("spacer.gif") != std::string::npos)
+			item.coverUrl.clear();
+		candidate.summary = JoinNonEmpty({ JoinNonEmpty(formats, ", "),
+			item.country, item.released, item.label, item.catalogNumber,
+			"Discogs" }, " \u00b7 ");
+		candidate.score = (code.empty() ? 75 : 90) - (int)found.size();
+		std::string key = item.title + "|" + item.creator + "|" + candidate.summary;
+		if (!seen.insert(key).second)
+			continue;
+		found.push_back(candidate);
+		if (found.size() >= 12)
+			break;
+	}
+}
+
+
+void
+ItemFromDiscogsRelease(const json& release, MediaItem& item)
+{
+	auto credit = [](const json& artists) {
+		std::string text;
+		if (!artists.is_array())
+			return text;
+		for (const json& artist : artists) {
+			std::string name = DiscogsName(Str(artist, "anv").empty()
+				? Str(artist, "name") : Str(artist, "anv"));
+			text += name;
+			std::string join = Trim(Str(artist, "join"));
+			if (join == ",")
+				text += ", ";
+			else if (!join.empty())
+				text += " " + join + " ";
+		}
+		return Trim(text);
+	};
+	int64_t id = Int(release, "id");
+	item.title = Str(release, "title");
+	item.creator = credit(Member(release, "artists"));
+	std::string released = Str(release, "released");
+	// "1982-00-00": a year only.
+	while (released.size() >= 3 && released.compare(released.size() - 3, 3, "-00") == 0)
+		released.erase(released.size() - 3);
+	item.released = NormalizeDate(released);
+	if (item.released.empty() && Int(release, "year") > 0)
+		item.released = std::to_string(Int(release, "year"));
+	item.country = Str(release, "country");
+	item.source = "discogs:" + std::to_string(id);
+	item.sourceUrl = Str(release, "uri");
+	if (item.sourceUrl.empty())
+		item.sourceUrl = "https://www.discogs.com/release/" + std::to_string(id);
+
+	const json& labels = Member(release, "labels");
+	if (labels.is_array() && !labels.empty()) {
+		item.label = DiscogsName(Str(labels[0], "name"));
+		item.catalogNumber = Str(labels[0], "catno");
+		if (ToLower(item.catalogNumber) == "none")
+			item.catalogNumber.clear();
+	}
+	const json& identifiers = Member(release, "identifiers");
+	if (identifiers.is_array()) {
+		for (const json& identifier : identifiers) {
+			if (Str(identifier, "type") != "Barcode")
+				continue;
+			// Several forms are given, some without the check digit:
+			// the longest.
+			std::string digits = DigitsOnly(Str(identifier, "value"));
+			if (digits.size() >= 8 && digits.size() <= 13
+				&& digits.size() > item.barcode.size())
+				item.barcode = digits;
+		}
+	}
+
+	// Formats: "Vinyl" with ["LP", "Album", "Reissue"] and a text ("Red").
+	static const std::set<std::string> kPlain = { "LP", "Album", "Stereo",
+		"Mono", "33 \u2153 RPM", "45 RPM", "78 RPM", "Single", "EP", "Mini-Album",
+		"Compilation", "12\"", "10\"", "7\"", "Full Length" };
+	const json& formats = Member(release, "formats");
+	std::vector<std::string> describe, edition;
+	std::string mediumFormat;
+	int quantity = 1;
+	if (formats.is_array()) {
+		for (const json& format : formats) {
+			std::string name = Str(format, "name");
+			int count = atoi(Str(format, "qty").c_str());
+			std::string size;
+			const json& descriptions = Member(format, "descriptions");
+			if (descriptions.is_array()) {
+				for (const json& d : descriptions) {
+					if (!d.is_string())
+						continue;
+					std::string text = d.get<std::string>();
+					if (text == "12\"" || text == "10\"" || text == "7\"")
+						size = text;
+					else if (!kPlain.count(text))
+						edition.push_back(text);
+				}
+			}
+			std::string colour = Str(format, "text");
+			if (!colour.empty())
+				edition.push_back(colour);
+			std::string shown = size.empty() ? name : size + " " + name;
+			describe.push_back(count > 1 ? std::to_string(count) + "\u00d7" + shown
+				: shown);
+			MediaType ignored;
+			if (mediumFormat.empty() && MediaTypeFromFormat(name, ignored)) {
+				mediumFormat = shown;
+				quantity = std::max(1, count);
+			}
+		}
+	}
+	bool known = false;
+	item.type = DiscogsType(formats, known);
+	item.format = JoinNonEmpty(describe, " + ");
+	item.edition = JoinNonEmpty(edition, ", ");
+	if (mediumFormat.empty())
+		mediumFormat = item.format;
+
+	// Tracks. "1-3" is disc 1, track 3; records number sides A, B (disc 1),
+	// C, D (disc 2)...
+	item.media.clear();
+	std::map<int, Medium> media;
+	auto add = [&](const json& t) {
+		Track track;
+		track.position = Str(t, "position");
+		track.title = Str(t, "title");
+		track.lengthMs = ParseDuration(Str(t, "duration"));
+		std::string artist = credit(Member(t, "artists"));
+		if (!artist.empty() && artist != item.creator)
+			track.artist = artist;
+		int disc = 1;
+		size_t dash = track.position.find('-');
+		if (dash != std::string::npos && dash > 0) {
+			std::string head = DigitsOnly(track.position.substr(0, dash));
+			if (head.empty()) {
+				// "CD1-3"
+				size_t start = track.position.find_first_of("0123456789");
+				if (start != std::string::npos && start < dash)
+					head = track.position.substr(start, dash - start);
+			}
+			if (!head.empty())
+				disc = std::max(1, atoi(head.c_str()));
+		} else if (quantity > 1 && !track.position.empty()
+			&& isalpha((unsigned char)track.position[0])) {
+			disc = (toupper((unsigned char)track.position[0]) - 'A') / 2 + 1;
+		}
+		Medium& medium = media[disc];
+		medium.number = disc;
+		medium.format = mediumFormat;
+		medium.tracks.push_back(track);
+	};
+	const json& tracklist = Member(release, "tracklist");
+	if (tracklist.is_array()) {
+		for (const json& t : tracklist) {
+			std::string kind = Str(t, "type_");
+			if (kind == "track")
+				add(t);
+			else if (kind == "index") {
+				const json& subtracks = Member(t, "sub_tracks");
+				if (subtracks.is_array()) {
+					for (const json& sub : subtracks)
+						add(sub);
+				}
+			}
+		}
+	}
+	for (auto& entry : media)
+		item.media.push_back(entry.second);
+
+	item.genres.clear();
+	for (const char* key : { "styles", "genres" }) {
+		const json& list = Member(release, key);
+		if (!list.is_array())
+			continue;
+		for (const json& genre : list) {
+			if (genre.is_string() && item.genres.size() < 5)
+				item.genres.push_back(genre.get<std::string>());
+		}
+	}
+
+	const json& images = Member(release, "images");
+	item.coverUrl.clear();
+	if (images.is_array()) {
+		for (const json& image : images) {
+			if (Str(image, "type") == "primary") {
+				item.coverUrl = Str(image, "uri");
+				break;
+			}
+		}
+		if (item.coverUrl.empty() && !images.empty())
+			item.coverUrl = Str(images[0], "uri");
+	}
+}
+
+
 void
 CandidateFromEdition(const json& edition, const std::string& isbn,
 	Candidate& candidate)
@@ -491,6 +867,11 @@ Catalog::_Get(const std::string& url, bool musicBrainz)
 	request.followRedirects = true;
 	request.timeout = 30;
 	request.headers.push_back({ "Accept", "application/json" });
+	bool discogs = !fEndpoints.discogs.empty()
+		&& url.compare(0, fEndpoints.discogs.size(), fEndpoints.discogs) == 0;
+	if (discogs && !fDiscogsToken.empty())
+		request.headers.push_back({ "Authorization",
+			"Discogs token=" + fDiscogsToken });
 	HttpResponse response;
 	// MusicBrainz is often busy for a few seconds at a time: up to six
 	// tries over about half a minute.
@@ -508,6 +889,13 @@ Catalog::_Get(const std::string& url, bool musicBrainz)
 			if (now < next)
 				std::this_thread::sleep_for(next - now);
 			sLastMusicBrainz = std::chrono::steady_clock::now();
+		} else if (discogs) {
+			std::lock_guard<std::mutex> lock(sDiscogsLock);
+			auto next = sLastDiscogs + std::chrono::milliseconds(1000);
+			auto now = std::chrono::steady_clock::now();
+			if (now < next)
+				std::this_thread::sleep_for(next - now);
+			sLastDiscogs = std::chrono::steady_clock::now();
 		}
 		fRequests.push_back("GET " + url);
 		response = fHttp.Perform(request, fCancelled);
@@ -541,6 +929,11 @@ Catalog::_GetJson(const std::string& url, json& value, std::string& error,
 	if (response.status == 404) {
 		value = json();
 		return true;
+	}
+	if (response.status == 401
+		&& url.compare(0, fEndpoints.discogs.size(), fEndpoints.discogs) == 0) {
+		error = "Discogs did not accept the access token";
+		return false;
 	}
 	if (response.status == 503 || response.status == 429) {
 		error = musicBrainz ? "MusicBrainz is busy just now: try again in a minute"
@@ -590,10 +983,28 @@ Catalog::_FindMusic(const std::string& code, std::vector<Candidate>& found,
 		query += " OR barcode:0" + code;
 	json document;
 	if (!_GetJson(fEndpoints.musicBrainz + "/release/?fmt=json&limit=25&query="
-			+ UrlEncode(query), document, error, true))
+			+ UrlEncode(query), document, error, true)) {
+		// MusicBrainz busy or down: Discogs may still know it.
+		std::string ignored;
+		if (HasDiscogs() && _FindDiscogs("barcode=" + UrlEncode(code), code, -1,
+				found, ignored) && !found.empty()) {
+			error.clear();
+			return true;
+		}
 		return false;
+	}
 	CandidatesFromReleaseSearch(document, code, found);
-	if (!found.empty() || (code.size() != 12 && code.size() != 13))
+	if (!found.empty())
+		return true;
+
+	// Discogs lists many more pressings, tapes above all.
+	if (HasDiscogs()) {
+		std::string ignored;
+		_FindDiscogs("barcode=" + UrlEncode(code), code, -1, found, ignored);
+		if (!found.empty())
+			return true;
+	}
+	if (code.size() != 12 && code.size() != 13)
 		return true;
 
 	// Not listed: often another edition of the same album is, with a code
@@ -803,6 +1214,28 @@ Catalog::Search(const std::string& title, const std::string& creator, int type,
 		good = true;
 		found.push_back(candidate);
 	}
+	if (!good && HasDiscogs() && type != (int)MediaType::Book) {
+		// That very edition, on Discogs.
+		static const char* kDiscogsFormat[] = { "Vinyl", "CD", "Cassette",
+			"Minidisc" };
+		std::string query;
+		if (!cleanTitle.empty())
+			query = "release_title=" + UrlEncode(cleanTitle);
+		if (!cleanCreator.empty())
+			query += std::string(query.empty() ? "" : "&") + "artist="
+				+ UrlEncode(cleanCreator);
+		if (type >= 0 && type < (int)MediaType::Book)
+			query += std::string("&format=") + kDiscogsFormat[type];
+		std::vector<Candidate> pressings;
+		std::string ignored;
+		_FindDiscogs(query, std::string(), type, pressings, ignored);
+		for (Candidate& candidate : pressings) {
+			if (Matches(candidate.item, cleanTitle, cleanCreator)) {
+				good = true;
+				found.push_back(candidate);
+			}
+		}
+	}
 	if (!good && type >= 0 && type < (int)MediaType::Book
 		&& (!cleanTitle.empty())) {
 		// No edition of that kind is listed (many records and tapes are
@@ -854,7 +1287,219 @@ Catalog::Complete(MediaItem& item, std::string& error)
 		return _CompleteRelease(item, error);
 	if (item.source.compare(0, 12, "openlibrary:") == 0)
 		return _CompleteBook(item, error);
+	if (item.source.compare(0, 8, "discogs:") == 0)
+		return _CompleteDiscogs(item, error);
 	return true;
+}
+
+
+bool
+Catalog::_FindDiscogs(const std::string& query, const std::string& code,
+	int type, std::vector<Candidate>& found, std::string& error)
+{
+	json document;
+	if (!_GetJson(fEndpoints.discogs + "/database/search?type=release&per_page=25&"
+			+ query, document, error))
+		return false;
+	CandidatesFromDiscogsSearch(document, code, type, found);
+	return true;
+}
+
+
+bool
+Catalog::_CompleteDiscogs(MediaItem& item, std::string& error)
+{
+	std::string id = item.source.substr(8);
+	json release;
+	if (!_GetJson(fEndpoints.discogs + "/releases/" + UrlEncode(id), release,
+			error))
+		return false;
+	if (!release.is_object() || Int(release, "id") <= 0) {
+		error = "Discogs no longer has this release";
+		return false;
+	}
+	MediaItem own = item;
+	item.barcode.clear();
+	ItemFromDiscogsRelease(release, item);
+	// The code scanned is the one on the user's copy.
+	if (!own.barcode.empty())
+		item.barcode = own.barcode;
+	bool known = false;
+	DiscogsType(Member(release, "formats"), known);
+	if (!known)
+		item.type = own.type;
+	if (item.barcode.empty())
+		item.barcode = own.barcode;
+	if (item.coverUrl.empty())
+		item.coverUrl = own.coverUrl;
+
+	// Lengths, the first release and the stories, from MusicBrainz's
+	// album; else what Discogs says of the artists.
+	item.creators.clear();
+	if (!_FillFromMusicBrainz(item)) {
+		const json& artists = Member(release, "artists");
+		if (artists.is_array()) {
+			for (const json& artist : artists) {
+				if (item.creators.size() >= 3
+					|| (fCancelled != nullptr && *fCancelled))
+					break;
+				_AddDiscogsArtist(item, artist);
+			}
+		}
+	}
+	return true;
+}
+
+
+bool
+Catalog::_FillFromMusicBrainz(MediaItem& item)
+{
+	if (item.title.empty() || item.creator.empty())
+		return false;
+	std::string query = "release:(" + LuceneEscape(item.title) + ") AND artist:("
+		+ LuceneEscape(item.creator) + ")";
+	json document;
+	std::string ignored;
+	if (!_GetJson(fEndpoints.musicBrainz + "/release/?fmt=json&limit=25&query="
+			+ UrlEncode(query), document, ignored, true))
+		return false;
+	std::vector<Candidate> releases;
+	CandidatesFromReleaseSearch(document, std::string(), releases, true);
+	releases.erase(std::remove_if(releases.begin(), releases.end(),
+		[&](const Candidate& c) {
+			return !Matches(c.item, item.title, item.creator);
+		}), releases.end());
+	if (releases.empty())
+		return false;
+	// A physical edition's track list is the album's.
+	std::stable_sort(releases.begin(), releases.end(),
+		[](const Candidate& a, const Candidate& b) {
+			auto physical = [](const Candidate& c) {
+				MediaType type;
+				for (const Medium& medium : c.item.media) {
+					if (MediaTypeFromFormat(medium.format, type))
+						return true;
+				}
+				return false;
+			};
+			return physical(a) && !physical(b);
+		});
+	std::string id = releases[0].item.source.substr(12);
+	json release;
+	if (!_GetJson(fEndpoints.musicBrainz + "/release/" + UrlEncode(id)
+			+ "?fmt=json&inc=recordings+artist-credits+release-groups+genres",
+			release, ignored, true) || !release.is_object())
+		return false;
+	MediaItem album;
+	ItemFromRelease(release, album);
+
+	// Lengths by title: the editions' track orders can differ.
+	std::map<std::string, const Track*> byTitle;
+	for (const Medium& medium : album.media) {
+		for (const Track& track : medium.tracks)
+			byTitle.emplace(Folded(track.title), &track);
+	}
+	for (Medium& medium : item.media) {
+		for (Track& track : medium.tracks) {
+			auto match = byTitle.find(Folded(track.title));
+			if (match == byTitle.end())
+				continue;
+			if (track.lengthMs == 0)
+				track.lengthMs = match->second->lengthMs;
+			if (track.artist.empty())
+				track.artist = match->second->artist;
+		}
+	}
+	// No track list on Discogs: the album's.
+	if (item.media.empty()) {
+		for (Medium medium : album.media) {
+			medium.format = item.format;
+			item.media.push_back(medium);
+		}
+	}
+	std::string first = album.firstReleased.empty() ? album.released
+		: album.firstReleased;
+	if (!first.empty() && first.substr(0, 4) != item.released.substr(0, 4))
+		item.firstReleased = first;
+	if (item.genres.empty())
+		item.genres = album.genres;
+
+	const json& group = Member(release, "release-group");
+	if (item.coverUrl.empty() && !Str(group, "id").empty())
+		item.coverUrl = fEndpoints.coverArt + "/release-group/" + Str(group, "id")
+			+ "/front-1200";
+	_AlbumSummary(Str(group, "id"), item);
+	const json& credit = Member(release, "artist-credit");
+	if (credit.is_array()) {
+		for (const json& part : credit) {
+			if (item.creators.size() >= 3 || (fCancelled != nullptr && *fCancelled))
+				break;
+			_AddArtist(item, part);
+		}
+	}
+	return !item.creators.empty();
+}
+
+
+// What Wikipedia says about the album.
+void
+Catalog::_AlbumSummary(const std::string& groupId, MediaItem& item)
+{
+	if (!groupId.empty()) {
+		json groupDetails;
+		std::string ignored;
+		if (_GetJson(fEndpoints.musicBrainz + "/release-group/"
+				+ groupId + "?fmt=json&inc=url-rels", groupDetails,
+				ignored, true)) {
+			std::string wikidata, wikipedia;
+			const json& relations = Member(groupDetails, "relations");
+			if (relations.is_array()) {
+				for (const json& relation : relations) {
+					std::string url = Str(Member(relation, "url"), "resource");
+					if (Str(relation, "type") == "wikidata")
+						wikidata = url.substr(url.rfind('/') + 1);
+					else if (Str(relation, "type") == "wikipedia")
+						wikipedia = url;
+				}
+			}
+			std::string summary, image, page;
+			if ((!wikidata.empty() && _WikipediaFromWikidata(wikidata, summary,
+					image, page))
+				|| (!wikipedia.empty() && _WikipediaSummary(
+					UrlDecode(wikipedia.substr(wikipedia.rfind('/') + 1)),
+					summary, image, page))) {
+				item.description = summary;
+				if (item.sourceUrl.empty())
+					item.sourceUrl = page;
+			}
+		}
+	}
+}
+
+
+void
+Catalog::_AddDiscogsArtist(MediaItem& item, const json& artist)
+{
+	Person person;
+	person.name = DiscogsName(Str(artist, "name"));
+	int64_t id = Int(artist, "id");
+	// 194 is Discogs's "Various".
+	if (person.name.empty() || id <= 0 || id == 194)
+		return;
+	person.id = "discogs:" + std::to_string(id);
+	person.pageUrl = "https://www.discogs.com/artist/" + std::to_string(id);
+	json details;
+	std::string ignored;
+	if (_GetJson(fEndpoints.discogs + "/artists/" + std::to_string(id), details,
+			ignored) && details.is_object()) {
+		person.summary = DiscogsText(Str(details, "profile"));
+		if (!person.summary.empty())
+			person.summarySource = "Discogs";
+		const json& images = Member(details, "images");
+		if (images.is_array() && !images.empty())
+			person.imageUrl = Str(images[0], "uri");
+	}
+	item.creators.push_back(person);
 }
 
 
@@ -912,36 +1557,7 @@ Catalog::_CompleteRelease(MediaItem& item, std::string& error)
 		item.coverUrl = fEndpoints.coverArt + "/release-group/" + Str(group, "id")
 			+ "/front-1200";
 
-	// What Wikipedia says about the album.
-	if (!Str(group, "id").empty()) {
-		json groupDetails;
-		std::string ignored;
-		if (_GetJson(fEndpoints.musicBrainz + "/release-group/"
-				+ Str(group, "id") + "?fmt=json&inc=url-rels", groupDetails,
-				ignored, true)) {
-			std::string wikidata, wikipedia;
-			const json& relations = Member(groupDetails, "relations");
-			if (relations.is_array()) {
-				for (const json& relation : relations) {
-					std::string url = Str(Member(relation, "url"), "resource");
-					if (Str(relation, "type") == "wikidata")
-						wikidata = url.substr(url.rfind('/') + 1);
-					else if (Str(relation, "type") == "wikipedia")
-						wikipedia = url;
-				}
-			}
-			std::string summary, image, page;
-			if ((!wikidata.empty() && _WikipediaFromWikidata(wikidata, summary,
-					image, page))
-				|| (!wikipedia.empty() && _WikipediaSummary(
-					UrlDecode(wikipedia.substr(wikipedia.rfind('/') + 1)),
-					summary, image, page))) {
-				item.description = summary;
-				if (item.sourceUrl.empty())
-					item.sourceUrl = page;
-			}
-		}
-	}
+	_AlbumSummary(Str(group, "id"), item);
 
 	// The artists (at most three: compilations credit many).
 	item.creators.clear();

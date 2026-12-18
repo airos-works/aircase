@@ -10,6 +10,7 @@
 //
 // AIRCASE_API_BASE=http://127.0.0.1:18500 uses tools/fake-catalog.py.
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -62,6 +63,10 @@ main(int argc, char** argv)
 
 	CurlHttp http;
 	Catalog catalog(http, Endpoints::FromEnvironment());
+	// AIRCASE_DISCOGS_TOKEN: a Discogs personal access token.
+	const char* token = getenv("AIRCASE_DISCOGS_TOKEN");
+	if (token != nullptr)
+		catalog.SetDiscogsToken(token);
 	std::vector<Candidate> found;
 	std::string error;
 	bool ok;

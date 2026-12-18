@@ -68,6 +68,9 @@ Librarian::MessageReceived(BMessage* message)
 		case kMsgCompleteItem:
 			_Complete(message);
 			break;
+		case kMsgSetDiscogsToken:
+			fCatalog->SetDiscogsToken(message->GetString("token", ""));
+			break;
 		default:
 			BLooper::MessageReceived(message);
 	}

@@ -54,6 +54,9 @@ HeaderBar::HeaderBar()
 	fAppMenu->AddItem(new BMenuItem(B_TRANSLATE("Find or enter an item"
 		B_UTF8_ELLIPSIS), new BMessage(kMsgAddByHand), 'F', B_SHIFT_KEY));
 	fAppMenu->AddSeparatorItem();
+	fAppMenu->AddItem(new BMenuItem(B_TRANSLATE("Discogs account" B_UTF8_ELLIPSIS),
+		new BMessage(kMsgDiscogs)));
+	fAppMenu->AddSeparatorItem();
 	fAppMenu->AddItem(new BMenuItem(B_TRANSLATE("About airCase"),
 		new BMessage(B_ABOUT_REQUESTED)));
 	fAppMenu->AddItem(new BMenuItem(B_TRANSLATE("Quit"),
@@ -571,6 +574,7 @@ MainWindow::MessageReceived(BMessage* message)
 			break;
 		case kMsgScan:
 		case kMsgAddByHand:
+		case kMsgDiscogs:
 			be_app->PostMessage(message->what);
 			break;
 
