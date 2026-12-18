@@ -280,13 +280,19 @@ ScanView::_DrawGauge(BRect frame)
 	paper.AddColor(make_color(226, 214, 184), 255);
 	FillRoundRect(dial, S(4), S(4), paper);
 
-	BPoint pivot(dial.left + dial.Width() / 2, dial.bottom - S(12));
-	float radius = std::min(dial.Width() * 0.42f, dial.Height() - S(26));
-	// Scale: grey to the left (soft), green to the right (sharp).
-	SetPenSize(S(3));
+	// The scale is an arc of 140 degrees above the pivot, kept inside the
+	// dial: grey to the left (soft), green to the right (sharp).
+	const float kStart = (float)M_PI * 0.89f, kSweep = (float)M_PI * 0.78f;
+	auto angleAt = [&](float t) { return kStart - kSweep * t; };
+	BPoint pivot(dial.left + dial.Width() / 2, dial.bottom - S(16));
+	float radius = std::min({ dial.Width() / 2 - S(12),
+		pivot.y - dial.top - S(24), S(80) });
+	PushState();
+	BRegion inside(dial.InsetByCopy(S(2), S(2)));
+	ConstrainClippingRegion(&inside);
 	for (int i = 0; i <= 20; i++) {
 		float t = i / 20.0f;
-		float angle = (float)M_PI * (1.15f - 1.3f * t);
+		float angle = angleAt(t);
 		BPoint outer = pivot + BPoint(cosf(angle) * radius, -sinf(angle) * radius);
 		BPoint inner = pivot + BPoint(cosf(angle) * (radius - S(i % 5 == 0 ? 9 : 5)),
 			-sinf(angle) * (radius - S(i % 5 == 0 ? 9 : 5)));
@@ -298,18 +304,23 @@ ScanView::_DrawGauge(BRect frame)
 	BFont font(be_bold_font);
 	font.SetSize(be_plain_font->Size() * 0.66f);
 	SetFont(&font);
+	// The end labels sit under the ends of the scale.
+	font_height m;
+	font.GetHeight(&m);
+	float labelY = pivot.y - sinf(angleAt(0)) * radius + ceilf(m.ascent) + S(6);
 	SetHighColor(make_color(90, 80, 70));
-	DrawString("SOFT", BPoint(dial.left + S(8), pivot.y - S(2)));
+	DrawString("SOFT", BPoint(std::max(dial.left + S(6), pivot.x + cosf(angleAt(0))
+		* radius - font.StringWidth("SOFT") / 2), labelY));
 	SetHighColor(make_color(40, 120, 50));
-	DrawString("SHARP", BPoint(dial.right - S(8) - font.StringWidth("SHARP"),
-		pivot.y - S(2)));
+	DrawString("SHARP", BPoint(std::min(dial.right - S(6) - font.StringWidth("SHARP"),
+		pivot.x + cosf(angleAt(1)) * radius - font.StringWidth("SHARP") / 2), labelY));
 	SetHighColor(make_color(110, 96, 80));
 	const char* label = "CLARITY";
 	DrawString(label, BPoint(pivot.x - font.StringWidth(label) / 2,
 		pivot.y - radius * 0.38f));
 
 	// The needle.
-	float angle = (float)M_PI * (1.15f - 1.3f * std::clamp(fNeedle, 0.0f, 1.0f));
+	float angle = angleAt(std::clamp(fNeedle, 0.0f, 1.0f));
 	BPoint tip = pivot + BPoint(cosf(angle) * (radius - S(4)),
 		-sinf(angle) * (radius - S(4)));
 	SetDrawingMode(B_OP_ALPHA);
@@ -322,6 +333,10 @@ ScanView::_DrawGauge(BRect frame)
 	SetPenSize(1);
 	SetHighColor(make_color(60, 50, 40));
 	FillEllipse(pivot, S(5), S(5));
+	PopState();
+	SetFont(&font);
+	SetDrawingMode(B_OP_ALPHA);
+	SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_OVERLAY);
 
 	// The steady lamp.
 	BPoint lamp(dial.left + S(14), dial.top + S(14));

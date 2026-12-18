@@ -321,3 +321,52 @@ TEST(SweepLimits)
 		}
 	}
 }
+
+
+// A cassette's small code in a 1920x1080 camera frame, about two pixels a
+// module: the scanner's every-other-frame full-size crop of the middle reads
+// it, where the halved whole frame (one pixel a module) may not.
+TEST(DecodesSmallCodesInLargeFrames)
+{
+	int halvedReads = 0, cropReads = 0, tries = 0;
+	for (double scale : { 2.0, 2.4 }) {
+		for (double angle : { 0.0, 6.0, -10.0 }) {
+			Scene scene;
+			scene.width = 1920;
+			scene.height = 1080;
+			scene.scale = scale;
+			scene.angle = angle;
+			scene.blur = 0.7;
+			scene.noise = 4;
+			GrayImage frame = MakeScene(BarcodeFormat::UPCA, "075992563420", scene);
+			tries++;
+			// As the analyzer does: every second pixel...
+			GrayImage halved;
+			halved.SetSize(frame.width / 2, frame.height / 2);
+			for (int y = 0; y < halved.height; y++) {
+				for (int x = 0; x < halved.width; x++)
+					halved.At(x, y) = frame.At(x * 2, y * 2);
+			}
+			if (DecodeBarcode(halved).text == "075992563420")
+				halvedReads++;
+			// ...or the middle, every pixel.
+			int left = frame.width * 12 / 100, top = frame.height / 10;
+			GrayImage crop;
+			crop.SetSize(frame.width - 2 * left, frame.height - 2 * top);
+			for (int y = 0; y < crop.height; y++) {
+				for (int x = 0; x < crop.width; x++)
+					crop.At(x, y) = frame.At(x + left, y + top);
+			}
+			bool read = DecodeBarcode(crop).text == "075992563420";
+			if (read)
+				cropReads++;
+			else {
+				fprintf(stderr, "    crop missed scale %.1f angle %.0f\n", scale,
+					angle);
+			}
+		}
+	}
+	fprintf(stderr, "    small codes: halved frame read %d of %d, crop %d of %d\n",
+		halvedReads, tries, cropReads, tries);
+	CHECK_EQ(cropReads, tries);
+}

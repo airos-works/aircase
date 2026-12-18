@@ -9,6 +9,7 @@
 #include <BitmapStream.h>
 #include <Catalog.h>
 #include <File.h>
+#include <FindDirectory.h>
 #include <FilePanel.h>
 #include <MenuItem.h>
 #include <Path.h>
@@ -20,7 +21,10 @@
 #include <algorithm>
 #include <cmath>
 #include <condition_variable>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
+#include <syslog.h>
 #include <unistd.h>
 
 #include "App.h"
@@ -44,6 +48,20 @@ namespace aircase {
 using skin::S;
 
 namespace {
+
+// What the scanner saw and did, for when a code will not scan: in the
+// system log (and on standard error).
+void
+ScanLog(const char* format, ...)
+{
+	char line[512];
+	va_list args;
+	va_start(args, format);
+	vsnprintf(line, sizeof(line), format, args);
+	va_end(args);
+	fprintf(stderr, "airCase scan: %s\n", line);
+	syslog(LOG_INFO, "airCase scan: %s", line);
+}
 
 enum {
 	kMsgCodeFound = 'cdfd',		// "code", "photo" (bool: a clear picture)
@@ -181,6 +199,8 @@ struct Decoder {
 				self->lastCode = code;
 				self->agreeing = 1;
 			}
+			ScanLog("read %s %s on %d line(s), %dx%d", BarcodeFormatName(result.format),
+				code.c_str(), result.lines, image.width, image.height);
 			if (result.lines >= 2 || self->agreeing >= 2) {
 				BMessage found(kMsgCodeFound);
 				found.AddString("code", result.format == BarcodeFormat::UPCE
@@ -461,6 +481,7 @@ ScanWindow::_Analyze()
 	int32 resets = fResetMeter;
 	bool wasSteady = false;
 	int captures = 0;
+	bool cropTurn = false;
 
 	while (!fQuitAnalyzer) {
 		const VideoFrame* frame = fFrames.TakeNewest();
@@ -488,9 +509,20 @@ ScanWindow::_Analyze()
 			if (reading.motion < 12 && reading.clarity > 0.25) {
 				std::unique_lock<std::mutex> locker(sDecoder.lock, std::try_to_lock);
 				if (locker.owns_lock()) {
-					ToGray(frame->pixels.data(), frame->width, frame->height,
-						frame->bytesPerRow, frame->width > 1600 ? 2 : 1,
-						sDecoder.next);
+					// Large frames: halved whole, and every other time the
+					// middle at full size, where a small code (a cassette's,
+					// a CD single's) has enough pixels for each bar.
+					if (frame->width > 1600 && (cropTurn = !cropTurn)) {
+						int left = frame->width * 12 / 100, top = frame->height / 10;
+						ToGray(frame->pixels.data() + (size_t)top * frame->bytesPerRow
+								+ (size_t)left * 4, frame->width - 2 * left,
+							frame->height - 2 * top, frame->bytesPerRow, 1,
+							sDecoder.next);
+					} else {
+						ToGray(frame->pixels.data(), frame->width, frame->height,
+							frame->bytesPerRow, frame->width > 1600 ? 2 : 1,
+							sDecoder.next);
+					}
 					sDecoder.hasNext = true;
 					locker.unlock();
 					sDecoder.wake.notify_one();
@@ -510,6 +542,9 @@ ScanWindow::_Analyze()
 					GrayImage gray;
 					ToGray(clear, gray);
 					BarcodeResult result = DecodeStill(gray);
+					ScanLog("held still: %dx%d picture, %s%s", gray.width,
+						gray.height, result.IsValid() ? "read " : "no code read",
+						result.IsValid() ? result.text.c_str() : "");
 					std::string name = "images/scan-" + Library::NewId() + ".jpg";
 					bool saved = SaveJpeg(clear, fApp.GetLibrary().PathFor(name));
 					BMessage message(result.IsValid() ? kMsgCodeFound : kMsgCaptured);
@@ -555,6 +590,7 @@ ScanWindow::_LookUp(const std::string& code)
 	fView->Flash();
 	beep();
 
+	ScanLog("looking up %s", code.c_str());
 	// Already in the case?
 	MediaItem existing;
 	if (fApp.GetLibrary().FindBarcode(code, existing)) {
@@ -607,6 +643,8 @@ ScanWindow::_Candidates(BMessage* message)
 		fItemId.clear();
 		fFoundId.clear();
 		_SetMode(kResult);
+		ScanLog("nothing found for %s: %s", fCode.c_str(),
+			error != nullptr && error[0] != '\0' ? error : "no match");
 		BString status(B_TRANSLATE("Nothing found for %code%"));
 		status.ReplaceFirst("%code%", fCode.c_str());
 		_SetStatus(status.String(), error != nullptr && error[0] != '\0' ? error
@@ -819,10 +857,24 @@ ScanWindow::MessageReceived(BMessage* message)
 		}
 		case kMsgCaptured:
 		{
-			// A clear picture without a barcode we could read.
+			// A clear picture without a barcode we could read: the last few
+			// are kept in the temporary folder, to see why.
 			const char* photo = nullptr;
-			if (message->FindString("photo", &photo) == B_OK)
-				unlink(fApp.GetLibrary().PathFor(photo).c_str());
+			if (message->FindString("photo", &photo) == B_OK) {
+				BPath temp;
+				std::string from = fApp.GetLibrary().PathFor(photo);
+				if (find_directory(B_SYSTEM_TEMP_DIRECTORY, &temp) == B_OK) {
+					static int sUnread = 0;
+					BString name;
+					name.SetToFormat("airCase-unread-%d.jpg", sUnread++ % 4);
+					temp.Append(name.String());
+					if (rename(from.c_str(), temp.Path()) == 0)
+						ScanLog("kept the unread picture as %s", temp.Path());
+					else
+						unlink(from.c_str());
+				} else
+					unlink(from.c_str());
+			}
 			if (fMode == kScanning) {
 				_SetStatus(B_TRANSLATE("No barcode in view"),
 					B_TRANSLATE("Turn the item to show its barcode, closer to the "
