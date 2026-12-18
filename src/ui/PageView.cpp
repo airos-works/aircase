@@ -6,6 +6,7 @@
 
 #include <Catalog.h>
 #include <Cursor.h>
+#include <DateFormat.h>
 #include <GradientLinear.h>
 #include <MenuField.h>
 #include <MenuItem.h>
@@ -14,6 +15,7 @@
 #include <Shape.h>
 #include <TextControl.h>
 #include <TextView.h>
+#include <TimeFormat.h>
 #include <Url.h>
 #include <Window.h>
 
@@ -132,6 +134,39 @@ SideOf(const std::string& position)
 	if (letters == 0 || letters > 2 || letters == position.size())
 		return std::string();
 	return position.substr(0, letters);
+}
+
+
+// "today at 21:40", "yesterday", "on Tuesday", "on 3 December 2026".
+BString
+PlayedWhen(time_t when, time_t now)
+{
+	struct tm today;
+	localtime_r(&now, &today);
+	today.tm_hour = today.tm_min = today.tm_sec = 0;
+	time_t midnight = mktime(&today);
+	BString text;
+	if (when >= midnight) {
+		BString time;
+		BTimeFormat().Format(time, when, B_SHORT_TIME_FORMAT);
+		text = B_TRANSLATE("today at %time%");
+		text.ReplaceFirst("%time%", time);
+	} else if (when >= midnight - 24 * 3600)
+		text = B_TRANSLATE("yesterday");
+	else {
+		BString date;
+		if (when >= midnight - 6 * 24 * 3600) {
+			struct tm local;
+			localtime_r(&when, &local);
+			char day[32];
+			strftime(day, sizeof(day), "%A", &local);
+			date = day;
+		} else
+			BDateFormat().Format(date, when, B_LONG_DATE_FORMAT);
+		text = B_TRANSLATE("on %date%");
+		text.ReplaceFirst("%date%", date);
+	}
+	return text;
 }
 
 
@@ -514,6 +549,8 @@ PageView::_DrawLeft(BView* target, BRect frame, float y)
 		y += S(22);
 	}
 
+	y = _DrawPlayed(target, frame, y);
+
 	// Who made it.
 	if (!fItem.creators.empty()) {
 		const char* heading = fItem.type == MediaType::Book
@@ -613,6 +650,89 @@ PageView::_DrawLeft(BView* target, BRect frame, float y)
 			BRect(frame.left, y + S(10), frame.right, y + 1000), 2);
 	}
 	return y + S(10);
+}
+
+
+float
+PageView::_DrawPlayed(BView* target, BRect frame, float y)
+{
+	// When it was last listened to (or read), and a button that says it
+	// was just now. A mark made in the last ten minutes can be taken back.
+	bool book = fItem.type == MediaType::Book;
+	float centerX = (frame.left + frame.right) / 2;
+	time_t now = time(nullptr);
+	time_t last = (time_t)fItem.user.LastPlayed();
+	BString status;
+	if (last == 0)
+		status = book ? B_TRANSLATE("Not read yet") : B_TRANSLATE("Not listened to yet");
+	else {
+		status = book ? B_TRANSLATE("Last read %when%")
+			: B_TRANSLATE("Last listened to %when%");
+		status.ReplaceFirst("%when%", PlayedWhen(last, now));
+		size_t count = fItem.user.played.size();
+		if (count > 1) {
+			BString times(B_TRANSLATE("%count% times"));
+			times.ReplaceFirst("%count%", std::to_string(count).c_str());
+			status << "  \xc2\xb7  " << times;
+		}
+	}
+	BFont note = skin::SerifFont(Base() * 0.92f, B_ITALIC_FACE);
+	target->SetFont(&note);
+	target->SetHighColor(kSoftInk);
+	y = DrawCentered(target, status.String(), centerX, frame.Width(), y + S(4), 2);
+
+	const char* label = book ? B_TRANSLATE("Mark as read")
+		: B_TRANSLATE("Mark as listened");
+	BFont buttonFont(be_bold_font);
+	buttonFont.SetSize(be_plain_font->Size() * 0.95f);
+	float buttonWidth = std::min(frame.Width(),
+		buttonFont.StringWidth(label) + S(32));
+	float buttonHeight = S(26);
+	bool canUndo = last != 0 && now - last < 600;
+	BFont link(be_plain_font);
+	link.SetSize(Base() * 0.85f);
+	const char* undo = B_TRANSLATE("Undo");
+	float undoWidth = canUndo ? link.StringWidth(undo) + S(14) : 0;
+	float left = floorf(centerX - (buttonWidth + undoWidth) / 2);
+	BRect button(left, y + S(6), left + buttonWidth, y + S(6) + buttonHeight);
+	skin::DrawLeatherButton(target, button, label, false, false);
+	if (fRecordHits) {
+		fHits.push_back({ button, [this]() {
+			fItem.user.played.push_back((int64_t)time(nullptr));
+			_EditField("played", "now");
+			Invalidate();
+		} });
+	}
+	if (canUndo) {
+		target->SetFont(&link);
+		font_height lm = Metrics(link);
+		float baseline = (button.top + button.bottom + lm.ascent - lm.descent) / 2;
+		float x = button.right + S(14);
+		target->SetHighColor(kSoftInk);
+		target->DrawString(undo, BPoint(x, baseline));
+		target->StrokeLine(BPoint(x, baseline + S(2)),
+			BPoint(x + link.StringWidth(undo), baseline + S(2)));
+		if (fRecordHits) {
+			fHits.push_back({ BRect(x - S(4), button.top, x + undoWidth, button.bottom),
+				[this]() {
+					if (!fItem.user.played.empty())
+						fItem.user.played.pop_back();
+					_EditField("played", "undo");
+					Invalidate();
+				} });
+		}
+	}
+	return button.bottom + S(12);
+}
+
+
+void
+PageView::SetPlayed(const std::vector<int64_t>& played)
+{
+	if (fItem.user.played == played)
+		return;
+	fItem.user.played = played;
+	Invalidate();
 }
 
 
@@ -830,6 +950,35 @@ PageView::_DrawDetails(BView* target, BRect frame, float y)
 	char addedText[64];
 	strftime(addedText, sizeof(addedText), "%e %B %Y", &local);
 	row(B_TRANSLATE("Added"), Trim(addedText));
+	if (!fItem.user.played.empty()) {
+		// The latest few days, newest first; a day played more than once
+		// says how often.
+		std::vector<std::pair<std::string, int>> days;
+		for (auto when = fItem.user.played.rbegin();
+				when != fItem.user.played.rend(); when++) {
+			BString date;
+			BDateFormat().Format(date, (time_t)*when, B_MEDIUM_DATE_FORMAT);
+			if (!days.empty() && days.back().first == date.String())
+				days.back().second++;
+			else
+				days.push_back({ date.String(), 1 });
+		}
+		std::string history;
+		size_t shown = std::min(days.size(), (size_t)6);
+		for (size_t i = 0; i < shown; i++) {
+			if (!history.empty())
+				history += ", ";
+			history += days[i].first;
+			if (days[i].second > 1)
+				history += " (" + std::to_string(days[i].second) + "\xc3\x97)";
+		}
+		if (days.size() > shown) {
+			BString rest(B_TRANSLATE(" and %count% more days"));
+			rest.ReplaceFirst("%count%", std::to_string(days.size() - shown).c_str());
+			history += rest.String();
+		}
+		row(book ? B_TRANSLATE("Read") : B_TRANSLATE("Listened to"), history);
+	}
 
 	// What the album or book is about (when the first tab has the tracks).
 	if (!fItem.description.empty() && !fItem.media.empty()) {

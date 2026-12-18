@@ -38,6 +38,7 @@ public:
 	bool IsClosing() const { return fState == kClosing; }
 
 	void ItemChanged(const MediaItem& item, BBitmap* cover);
+	void PlayedChanged(const MediaItem& item);
 	void ImageLoaded(const std::string& path, BBitmap* cover);
 	void SetTab(int32 tab);
 	void ScrollPages(float y);

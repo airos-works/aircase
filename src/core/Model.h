@@ -80,6 +80,11 @@ struct UserData {
 	std::string tags;			// comma separated
 	std::string notes;
 	bool favorite = false;
+	// When it was listened to (or read, for books), seconds since the
+	// epoch, oldest first.
+	std::vector<int64_t> played;
+
+	int64_t LastPlayed() const { return played.empty() ? 0 : played.back(); }
 };
 
 

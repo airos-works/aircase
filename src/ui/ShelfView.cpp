@@ -47,6 +47,7 @@ ShelfView::ShelfView(App& app)
 	BView("shelf", B_WILL_DRAW | B_FRAME_EVENTS | B_NAVIGABLE),
 	fApp(app),
 	fGroupBy(SortKey::Added),
+	fGroupType(-1),
 	fScroll(0),
 	fSelected(-1),
 	fPressed(-1),
@@ -103,8 +104,10 @@ ShelfView::IndexOf(const std::string& id) const
 
 
 void
-ShelfView::SetItems(const std::vector<MediaItem>& items, SortKey groupBy)
+ShelfView::SetItems(const std::vector<MediaItem>& items, SortKey groupBy,
+	int type)
 {
+	fGroupType = type;
 	std::string selectedId = fSelected >= 0 && fSelected < (int32)fItems.size()
 		? fItems[fSelected].id : std::string();
 	fItems = items;
@@ -168,9 +171,10 @@ ShelfView::_Layout()
 		x = left;
 	};
 	bool grouped = fItems.size() > 1;
+	time_t now = time(nullptr);
 	for (int32 i = 0; i < (int32)fItems.size(); i++) {
 		const MediaItem& item = fItems[i];
-		std::string group = grouped ? GroupLabel(item, fGroupBy) : std::string();
+		std::string group = grouped ? GroupLabel(item, fGroupBy, fGroupType, now) : std::string();
 		bool newGroup = i == 0 || group != currentGroup;
 		BSize size = cases::ShelfSize(item.type, CoverFor(item));
 		if (!current.slots.empty() && (newGroup || x + size.width > right))

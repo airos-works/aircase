@@ -16,18 +16,22 @@ MiniDiscs and books, standing on wooden shelves.
   or author, or enter the item by hand. You can also open a picture of a
   barcode, or drop one on the window.
 - **The shelves.** Filter by kind (vinyl, CDs, tapes, MiniDiscs, books).
-  Sort by date added, release date, kind, title, or artist/author, in
-  either direction, with brass plates for each group. A search field
+  Sort by date added, release date, kind, title, artist/author, or when
+  you last listened to it or read it (most recent first, or least recent
+  with the ones you never have at the top), in either direction, with
+  brass plates for each group. A search field
   finds titles, names, labels, tags and notes.
 - **Open an item.** Click it: it lifts off the shelf, the cover swings
   open like a book (a record slides out of its sleeve, a CD out of its
   case), and two pages show:
-  - the cover, the title, and a photo and biography of the artist or
-    author (from Wikipedia);
+  - the cover, the title, when you last listened to it (or read it, for
+    a book) with a **Mark as listened** / **Mark as read** button, and a
+    photo and biography of the artist or author (from Wikipedia);
   - the track list with durations, grouped by side and disc, or a book's
     contents and description;
   - the details: release dates, label or publisher, catalogue number,
-    barcode or ISBN, country, genres or subjects;
+    barcode or ISBN, country, genres or subjects, and the days you
+    listened to it or read it;
   - **My notes**: a rating, a favourite, kind, condition, where it is
     kept, when and where it was acquired, what you paid, tags and free
     notes.

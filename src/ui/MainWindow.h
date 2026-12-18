@@ -33,7 +33,7 @@ public:
 	void AttachedToWindow() override;
 
 	void SetOpenMode(bool open);
-	void UpdateSort(SortKey key, bool descending);
+	void UpdateSort(SortKey key, bool descending, int type);
 	void UpdateCounts(const int counts[], int total);
 
 	SkinSegmented* Filter() const { return fFilter; }

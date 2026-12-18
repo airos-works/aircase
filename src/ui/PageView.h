@@ -47,6 +47,8 @@ public:
 	~PageView() override;
 
 	void SetItem(const MediaItem& item, BBitmap* cover);
+	// When it was listened to or read changed (keeps what is being typed).
+	void SetPlayed(const std::vector<int64_t>& played);
 	void SetCover(BBitmap* cover);
 	void ImageLoaded(const std::string& path);
 	void SetTab(int32 tab);
@@ -80,6 +82,7 @@ private:
 	};
 
 	float _DrawLeft(BView* target, BRect bounds, float top);
+	float _DrawPlayed(BView* target, BRect bounds, float top);
 	float _DrawTracks(BView* target, BRect bounds, float top);
 	float _DrawDetails(BView* target, BRect bounds, float top);
 	float _DrawNotes(BView* target, BRect bounds, float top);

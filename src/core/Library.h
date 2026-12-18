@@ -7,6 +7,7 @@
 // (~/config/settings/airCase on air/OS, AIRCASE_LIBRARY_DIR to override).
 #pragma once
 
+#include <ctime>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -21,10 +22,20 @@ enum class SortKey {
 	Type,			// media type, then artist and title
 	Title,
 	Creator,		// artist or author
+	RecentlyPlayed,	// last listened to or read, newest first
+	LeastPlayed,	// the same, never played first
 	Count
 };
 
-const char* SortKeyName(SortKey key);
+inline bool
+IsPlayedSort(SortKey key)
+{
+	return key == SortKey::RecentlyPlayed || key == SortKey::LeastPlayed;
+}
+
+// `type` is the shelf's filter (-1: all): books are read, the rest
+// listened to.
+const char* SortKeyName(SortKey key, int type = -1);
 
 struct ViewOptions {
 	// -1 for every type, else a MediaType.
@@ -35,7 +46,8 @@ struct ViewOptions {
 };
 
 // A heading the shelf shows for a run of items ("Vinyl", "1970s", "March 2026").
-std::string GroupLabel(const MediaItem& item, SortKey key);
+std::string GroupLabel(const MediaItem& item, SortKey key, int type = -1,
+	time_t now = 0);
 
 class Library {
 public:

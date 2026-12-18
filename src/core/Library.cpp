@@ -19,7 +19,8 @@ namespace aircase {
 namespace {
 
 const char* kSortNames[(int)SortKey::Count] = {
-	"Date added", "Release date", "Type", "Title", "Artist / author"
+	"Date added", "Release date", "Type", "Title", "Artist / author",
+	"Recently listened / read", "Least recently listened / read"
 };
 
 
@@ -61,17 +62,48 @@ Matches(const MediaItem& item, const std::string& search)
 
 
 const char*
-SortKeyName(SortKey key)
+SortKeyName(SortKey key, int type)
 {
+	if (IsPlayedSort(key) && type >= 0) {
+		bool recent = key == SortKey::RecentlyPlayed;
+		if (type == (int)MediaType::Book)
+			return recent ? "Recently read" : "Least recently read";
+		return recent ? "Recently listened" : "Least recently listened";
+	}
 	int index = (int)key;
 	return index >= 0 && index < (int)SortKey::Count ? kSortNames[index] : "";
 }
 
 
 std::string
-GroupLabel(const MediaItem& item, SortKey key)
+GroupLabel(const MediaItem& item, SortKey key, int type, time_t now)
 {
 	switch (key) {
+		case SortKey::RecentlyPlayed:
+		case SortKey::LeastPlayed:
+		{
+			time_t when = (time_t)item.user.LastPlayed();
+			if (when == 0) {
+				if (type < 0)
+					return "Not listened to or read yet";
+				return type == (int)MediaType::Book ? "Not read yet"
+					: "Not listened to yet";
+			}
+			if (now == 0)
+				now = time(nullptr);
+			struct tm local, today;
+			localtime_r(&when, &local);
+			localtime_r(&now, &today);
+			today.tm_hour = today.tm_min = today.tm_sec = 0;
+			time_t midnight = mktime(&today);
+			if (when >= midnight)
+				return "Today";
+			if (when >= midnight - 6 * 24 * 3600)
+				return "This week";
+			char text[64];
+			strftime(text, sizeof(text), "%B %Y", &local);
+			return text;
+		}
 		case SortKey::Type:
 			return MediaTypePlural(item.type);
 		case SortKey::Released:
@@ -334,6 +366,13 @@ Library::Query(const ViewOptions& options) const
 					return ta < tb;
 				break;
 			}
+			case SortKey::RecentlyPlayed:
+			case SortKey::LeastPlayed:
+				// Never played (0) is the oldest: first going up, last
+				// going down.
+				if (a.user.LastPlayed() != b.user.LastPlayed())
+					return a.user.LastPlayed() < b.user.LastPlayed();
+				break;
 			case SortKey::Creator:
 			default:
 				break;

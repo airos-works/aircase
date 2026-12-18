@@ -46,13 +46,20 @@ OUTDIR` draws two (a CD and a paperback) to copy to the device:
     S=application/x-vnd.airos-airCase
     hey $S acBC with code=724382975229
     hey $S acAS with title="Abbey Road" and creator="The Beatles" and type=vinyl
-    hey $S acOP with index=0
-    hey $S acTB with tab=1
+    hey $S acOP with index="int32(0)"
+    hey $S acTB with tab="int32(1)"
+    hey $S acSO with key="int32(6)" and descending="bool(false)"
+                           # least recently listened / read
+    hey $S uded with id=<item id> and field=played and value=now
+                           # mark it listened to (value=undo takes it back)
     hey $S acST            # the state as JSON
     hey $S acRF with progress="float(0.7)" and path=/boot/home/frame.png
                            # the open item's animation at 70%, as a PNG
                            # (add closing=true for the closing animation)
     hey $S acCL
+
+Give numbers and flags their types (`int32(…)`, `bool(…)`): `hey` sends a
+bare number as another type, which the app reads as missing.
 
 `AIRCASE_ANIMATION_SLOWDOWN=30` runs the opening and closing animations thirty
 times slower. `acRF` renders a frame without showing it, so the animation can

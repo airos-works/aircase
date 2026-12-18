@@ -138,13 +138,17 @@ HeaderBar::SetOpenMode(bool open)
 
 
 void
-HeaderBar::UpdateSort(SortKey key, bool descending)
+HeaderBar::UpdateSort(SortKey key, bool descending, int type)
 {
-	BString label(B_TRANSLATE_NOCOLLECT(SortKeyName(key)));
+	// "Recently read" with books shown, "Recently listened" with music.
+	BString label(B_TRANSLATE_NOCOLLECT(SortKeyName(key, type)));
 	fSortButton->SetLabel(label.String());
 	fDirectionButton->SetGlyph(descending ? "down" : "up");
-	for (int32 i = 0; i < fSortMenu->CountItems(); i++)
-		fSortMenu->ItemAt(i)->SetMarked(i == (int32)key);
+	for (int32 i = 0; i < fSortMenu->CountItems(); i++) {
+		BMenuItem* item = fSortMenu->ItemAt(i);
+		item->SetMarked(i == (int32)key);
+		item->SetLabel(B_TRANSLATE_NOCOLLECT(SortKeyName((SortKey)i, type)));
+	}
 	_Layout();
 }
 
@@ -318,7 +322,7 @@ MainWindow::MainWindow(App& app)
 	root->AddChild(fShelf);
 	_Layout();
 	fHeader->Filter()->SetSelected(fOptions.type + 1);
-	fHeader->UpdateSort(fOptions.sort, fOptions.descending);
+	fHeader->UpdateSort(fOptions.sort, fOptions.descending, fOptions.type);
 
 	AddShortcut('N', B_COMMAND_KEY, new BMessage(kMsgScan));
 	AddShortcut('F', B_COMMAND_KEY | B_SHIFT_KEY, new BMessage(kMsgAddByHand));
@@ -385,7 +389,7 @@ MainWindow::_Requery()
 {
 	fOptions.search = fHeader->Search()->Text();
 	std::vector<MediaItem> items = fApp.GetLibrary().Query(fOptions);
-	fShelf->SetItems(items, fOptions.sort);
+	fShelf->SetItems(items, fOptions.sort, fOptions.type);
 	if (items.empty()) {
 		if (fApp.GetLibrary().Count() == 0)
 			fShelf->SetEmptyMessage(B_TRANSLATE("Your case is empty.\n\nClick "
@@ -503,6 +507,7 @@ MainWindow::MessageReceived(BMessage* message)
 				type = fHeader->Filter()->Selected() - 1;
 			fOptions.type = type;
 			fHeader->Filter()->SetSelected(type + 1);
+			fHeader->UpdateSort(fOptions.sort, fOptions.descending, fOptions.type);
 			_Requery();
 			fShelf->SetScrollPosition(0);
 			break;
@@ -511,17 +516,19 @@ MainWindow::MessageReceived(BMessage* message)
 		{
 			int32 key = message->GetInt32("key", 0);
 			fOptions.sort = (SortKey)key;
-			// Sensible directions: newest first, A to Z.
+			// Sensible directions: newest first, A to Z, and least recently
+			// played with the never played first.
 			fOptions.descending = fOptions.sort == SortKey::Added
-				|| fOptions.sort == SortKey::Released;
-			fHeader->UpdateSort(fOptions.sort, fOptions.descending);
+				|| fOptions.sort == SortKey::Released
+				|| fOptions.sort == SortKey::RecentlyPlayed;
+			fHeader->UpdateSort(fOptions.sort, fOptions.descending, fOptions.type);
 			_Requery();
 			fShelf->SetScrollPosition(0);
 			break;
 		}
 		case kMsgSortDirection:
 			fOptions.descending = !fOptions.descending;
-			fHeader->UpdateSort(fOptions.sort, fOptions.descending);
+			fHeader->UpdateSort(fOptions.sort, fOptions.descending, fOptions.type);
 			_Requery();
 			break;
 		case kMsgSearchChanged:
@@ -573,8 +580,10 @@ MainWindow::MessageReceived(BMessage* message)
 		{
 			std::string id = message->GetString("id", "");
 			std::string field = message->GetString("field", "");
-			// Notes and ratings typed in the open item need no new shelves.
-			bool shelfAffected = field.empty() || field == "type";
+			// Notes and ratings typed in the open item need no new shelves;
+			// a listen does when the shelves are in that order.
+			bool shelfAffected = field.empty() || field == "type"
+				|| (field == "played" && IsPlayedSort(fOptions.sort));
 			if (shelfAffected)
 				_Requery();
 			if (fDetail != nullptr && fOpenId == id
@@ -582,6 +591,12 @@ MainWindow::MessageReceived(BMessage* message)
 				MediaItem item;
 				if (fApp.GetLibrary().Get(id, item))
 					fDetail->ItemChanged(item, fShelf->CoverFor(item));
+			}
+			if (fDetail != nullptr && fOpenId == id && field == "played") {
+				// Both pages show it (and hey may have made the mark).
+				MediaItem item;
+				if (fApp.GetLibrary().Get(id, item))
+					fDetail->PlayedChanged(item);
 			}
 			if (message->what == kMsgItemAdded && fDetail == nullptr)
 				fShelf->ScrollToItem(id);
@@ -675,7 +690,7 @@ MainWindow::_Script(BMessage* message)
 			fOptions.sort = (SortKey)std::clamp(message->GetInt32("key", 0), (int32)0,
 				(int32)SortKey::Count - 1);
 			fOptions.descending = message->GetBool("descending", true);
-			fHeader->UpdateSort(fOptions.sort, fOptions.descending);
+			fHeader->UpdateSort(fOptions.sort, fOptions.descending, fOptions.type);
 			_Requery();
 			reply.AddString("result", "ok");
 			break;

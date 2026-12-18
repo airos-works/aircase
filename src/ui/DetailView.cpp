@@ -492,8 +492,8 @@ DetailView::Draw(BRect updateRect)
 status_t
 DetailView::SaveFrame(float progress, bool closing, const char* path)
 {
-	if (fLeftBitmap == nullptr || fRightBitmap == nullptr)
-		_RenderPages();
+	// The pages as they are now (tab, scroll, edits), not as they opened.
+	_RenderPages();
 	State state = fState;
 	BRect end = fEnd;
 	fState = closing ? kClosing : kOpening;
@@ -593,6 +593,15 @@ DetailView::ItemChanged(const MediaItem& item, BBitmap* cover)
 	if (fState != kOpen)
 		_RenderPages();
 	Invalidate();
+}
+
+
+void
+DetailView::PlayedChanged(const MediaItem& item)
+{
+	fItem.user.played = item.user.played;
+	fLeft->SetPlayed(item.user.played);
+	fRight->SetPlayed(item.user.played);
 }
 
 

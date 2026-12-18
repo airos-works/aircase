@@ -29,7 +29,8 @@ public:
 	explicit ShelfView(App& app);
 	~ShelfView() override;
 
-	void SetItems(const std::vector<MediaItem>& items, SortKey groupBy);
+	void SetItems(const std::vector<MediaItem>& items, SortKey groupBy,
+		int type = -1);
 	int32 CountItems() const { return (int32)fItems.size(); }
 	const MediaItem* ItemAt(int32 index) const;
 	int32 IndexOf(const std::string& id) const;
@@ -91,6 +92,7 @@ private:
 	App& fApp;
 	std::vector<MediaItem> fItems;
 	SortKey fGroupBy;
+	int fGroupType;			// the filter, for the groups' words
 	std::vector<Row> fRows;
 	std::vector<BRect> fFrames;			// per item, content coordinates
 	std::map<std::string, BBitmap*> fPlaceholders;

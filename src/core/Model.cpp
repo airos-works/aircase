@@ -217,7 +217,7 @@ ToJson(const UserData& user)
 		{ "rating", user.rating }, { "condition", user.condition },
 		{ "location", user.location }, { "acquired", user.acquired },
 		{ "price", user.price }, { "tags", user.tags }, { "notes", user.notes },
-		{ "favorite", user.favorite }
+		{ "favorite", user.favorite }, { "played", user.played }
 	};
 }
 
@@ -307,6 +307,15 @@ FromJson(const json& value, UserData& user)
 	auto favorite = value.find("favorite");
 	user.favorite = favorite != value.end() && favorite->is_boolean()
 		&& favorite->get<bool>();
+	user.played.clear();
+	auto played = value.find("played");
+	if (played != value.end() && played->is_array()) {
+		for (const json& when : *played) {
+			if (when.is_number_integer() && when.get<int64_t>() > 0)
+				user.played.push_back(when.get<int64_t>());
+		}
+		std::sort(user.played.begin(), user.played.end());
+	}
 }
 
 

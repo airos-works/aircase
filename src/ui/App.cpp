@@ -339,6 +339,16 @@ App::MessageReceived(BMessage* message)
 				user.notes = text;
 			else if (field == "favorite")
 				user.favorite = text == "1";
+			else if (field == "played") {
+				// "now" marks it listened to (or read) now, "undo" takes
+				// the last mark back.
+				if (text == "now")
+					user.played.push_back((int64_t)time(nullptr));
+				else if (text == "undo" && !user.played.empty())
+					user.played.pop_back();
+				else
+					break;
+			}
 			else if (field == "type")
 				item.type = MediaTypeFromKey(text, item.type);
 			else
