@@ -809,6 +809,12 @@ PageView::_DrawDetails(BView* target, BRect frame, float y)
 	if (fItem.TotalLengthMs() > 0)
 		row(B_TRANSLATE("Length"), FormatDuration(fItem.TotalLengthMs()));
 	row(B_TRANSLATE("Edition"), fItem.edition);
+	if (!fItem.basedOn.empty()) {
+		BString note(B_TRANSLATE("This edition is not listed: the details are "
+			"from the %edition%."));
+		note.ReplaceFirst("%edition%", fItem.basedOn.c_str());
+		row(B_TRANSLATE("Details"), note.String());
+	}
 	if (!fItem.genres.empty()) {
 		std::string genres;
 		for (const std::string& genre : fItem.genres) {
@@ -1111,8 +1117,8 @@ PageView::_DrawTabs(BView* target, BRect bounds)
 			target->ConstrainClippingRegion(&cornerClip);
 			for (BShape* corner : corners) {
 				target->SetHighColor(skin::WithAlpha(fAccent, 235));
-				target->FillShape(corner);
-				target->FillShape(corner, sheen);
+				skin::FillShape(target, corner);
+				skin::FillShape(target, corner, sheen);
 				delete corner;
 			}
 			target->PopState();
@@ -1126,7 +1132,7 @@ PageView::_DrawTabs(BView* target, BRect bounds)
 			for (int pass = 0; pass < 3; pass++) {
 				target->SetPenSize(widths[pass]);
 				target->SetHighColor(make_color(0, 0, 0, alphas[pass]));
-				target->StrokeShape(shape);
+				skin::StrokeShape(target, shape);
 			}
 			target->PopState();
 			// Lit along its top edge.
@@ -1138,9 +1144,9 @@ PageView::_DrawTabs(BView* target, BRect bounds)
 		} else {
 			// Tabs behind: a little lighter than the band.
 			target->SetHighColor(make_color(255, 255, 255, 26));
-			target->FillShape(shape);
+			skin::FillShape(target, shape);
 			target->SetHighColor(make_color(0, 0, 0, 40));
-			target->StrokeShape(shape);
+			skin::StrokeShape(target, shape);
 			target->SetHighColor(make_color(255, 250, 240, 230));
 		}
 		delete shape;

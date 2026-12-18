@@ -9,6 +9,8 @@
 
 #include <Bitmap.h>
 #include <Font.h>
+#include <Gradient.h>
+#include <Shape.h>
 #include <GraphicsDefs.h>
 #include <Rect.h>
 #include <String.h>
@@ -30,6 +32,16 @@ inline float S(float units) { return units * Scale(); }
 // textures are made at this density so they stay sharp; app_server would
 // enlarge pictures of the logical size.
 float Density();
+
+// Offscreen canvases scaled to Density() (see Offscreen). Their shapes need
+// help: app_server scales a BShape by the current state's own scale only,
+// not its parents', so inside PushState() a shape on such a canvas comes
+// out at 1x. These draw shapes right on any view.
+void RegisterScaledCanvas(BView* view, float scale);
+float CanvasScale(const BView* view);	// 1 unless registered
+void FillShape(BView* view, BShape* shape);
+void FillShape(BView* view, BShape* shape, const BGradient& gradient);
+void StrokeShape(BView* view, BShape* shape);
 // Draws a picture made at Density() with its top left at `where`: one to one
 // in frame buffer pixels on screen, or into another dense offscreen view.
 void DrawDense(BView* view, const BBitmap* bitmap, BPoint where, bool onScreen);

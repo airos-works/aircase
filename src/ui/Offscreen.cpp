@@ -28,6 +28,8 @@ Offscreen::Offscreen()
 
 Offscreen::~Offscreen()
 {
+	if (fView != nullptr)
+		skin::RegisterScaledCanvas(fView, 1);
 	delete fBitmap;
 }
 
@@ -48,11 +50,14 @@ Offscreen::Begin(int width, int height)
 			? fBitmap->Bounds().IntegerWidth() + 1 : 0);
 		int allocH = std::max(height, fBitmap != nullptr
 			? fBitmap->Bounds().IntegerHeight() + 1 : 0);
+		if (fView != nullptr)
+			skin::RegisterScaledCanvas(fView, 1);
 		delete fBitmap;
 		BRect bounds(0, 0, allocW - 1, allocH - 1);
 		fBitmap = new BBitmap(bounds, B_RGBA32, true);
 		fView = new BView(bounds, "offscreen", B_FOLLOW_NONE, B_WILL_DRAW);
 		fBitmap->AddChild(fView);
+		skin::RegisterScaledCanvas(fView, skin::Density());
 	}
 	fWidth = width;
 	fHeight = height;

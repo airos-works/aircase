@@ -310,7 +310,7 @@ ItemFromRelease(const json& release, MediaItem& item)
 
 void
 CandidatesFromReleaseSearch(const json& document, const std::string& code,
-	std::vector<Candidate>& found)
+	std::vector<Candidate>& found, bool anyFormat)
 {
 	const json& releases = Member(document, "releases");
 	if (!releases.is_array())
@@ -328,7 +328,7 @@ CandidatesFromReleaseSearch(const json& document, const std::string& code,
 			if (MediaTypeFromFormat(medium.format, type))
 				known = true;
 		}
-		if (any && !known) {
+		if (any && !known && !anyFormat) {
 			// Only DVDs, files...: nothing airCase catalogs, unless the
 			// format is simply not entered.
 			bool unknownFormat = false;
@@ -339,7 +339,7 @@ CandidatesFromReleaseSearch(const json& document, const std::string& code,
 			if (!unknownFormat)
 				continue;
 		}
-		if (!code.empty() && !candidate.item.barcode.empty()
+		if (!code.empty() && !anyFormat && !candidate.item.barcode.empty()
 			&& !SameBarcode(candidate.item.barcode, code))
 			continue;
 		if (candidate.item.barcode.empty())
@@ -364,6 +364,68 @@ CandidatesFromReleaseSearch(const json& document, const std::string& code,
 			// Dated releases first: the undated are usually sketchy entries.
 			return !a.item.released.empty() && b.item.released.empty();
 		});
+}
+
+
+// The format to show for an edition of `type` not otherwise known.
+static std::string
+PlainFormat(MediaType type)
+{
+	switch (type) {
+		case MediaType::Vinyl: return "Vinyl";
+		case MediaType::Tape: return "Cassette";
+		case MediaType::MiniDisc: return "MiniDisc";
+		case MediaType::CD: return "CD";
+		default: return std::string();
+	}
+}
+
+
+void
+AlbumsAsOtherEdition(std::vector<Candidate>& releases, MediaType type,
+	const std::string& barcode, std::vector<Candidate>& found)
+{
+	// The best edition of each album: physical ones (their track lists are
+	// the album's) before digital, then the search's order.
+	auto rank = [](const Candidate& c) {
+		MediaType known;
+		for (const Medium& medium : c.item.media) {
+			if (MediaTypeFromFormat(medium.format, known))
+				return 0;
+		}
+		return 1;
+	};
+	std::stable_sort(releases.begin(), releases.end(),
+		[&](const Candidate& a, const Candidate& b) {
+			if (a.score != b.score)
+				return a.score > b.score;
+			return rank(a) < rank(b);
+		});
+	std::set<std::string> albums;
+	for (const Candidate& release : releases) {
+		std::string key = release.item.title + "|" + release.item.creator;
+		if (!albums.insert(key).second)
+			continue;
+		Candidate candidate = release;
+		MediaItem& item = candidate.item;
+		std::string year = item.released.substr(0, 4);
+		item.basedOn = JoinNonEmpty({ item.format.empty() ? std::string("release")
+			: item.format, year }, ", ");
+		if (item.firstReleased.empty())
+			item.firstReleased = item.released;
+		item.released.clear();
+		item.type = type;
+		item.format = PlainFormat(type);
+		item.barcode = barcode;
+		item.catalogNumber.clear();
+		item.country.clear();
+		candidate.summary = item.format + " \u00b7 not listed: details from the "
+			+ item.basedOn;
+		candidate.score = std::min(candidate.score, 60);
+		found.push_back(candidate);
+		if (found.size() >= 6)
+			break;
+	}
 }
 
 
@@ -531,6 +593,48 @@ Catalog::_FindMusic(const std::string& code, std::vector<Candidate>& found,
 			+ UrlEncode(query), document, error, true))
 		return false;
 	CandidatesFromReleaseSearch(document, code, found);
+	if (!found.empty() || (code.size() != 12 && code.size() != 13))
+		return true;
+
+	// Not listed: often another edition of the same album is, with a code
+	// that differs only in its last two digits (labels number formats so:
+	// Columbia's LP, CD and tape of one album end 1x, 2x and 4x).
+	std::string ean = code.size() == 12 ? "0" + code : code;
+	std::string stem = ean.substr(0, 11);
+	std::string prefix = "barcode:" + stem + "*";
+	if (stem[0] == '0')
+		prefix += " OR barcode:" + stem.substr(1) + "*";
+	json siblings;
+	std::string ignored;
+	if (!_GetJson(fEndpoints.musicBrainz + "/release/?fmt=json&limit=25&query="
+			+ UrlEncode(prefix), siblings, ignored, true))
+		return true;
+	std::vector<Candidate> releases;
+	CandidatesFromReleaseSearch(siblings, std::string(), releases, true);
+	// Only when they are all one album: a stem can be shared by others.
+	std::set<std::string> albums;
+	for (const Candidate& release : releases)
+		albums.insert(release.item.title + "|" + release.item.creator);
+	if (albums.size() != 1)
+		return true;
+	// The kind of this edition is not known: the commonest physical one
+	// of the album stands, and can be changed in My notes.
+	MediaType kind = MediaType::CD;
+	for (const Candidate& release : releases) {
+		MediaType type;
+		bool known = false;
+		for (const Medium& medium : release.item.media) {
+			if (MediaTypeFromFormat(medium.format, type)) {
+				known = true;
+				break;
+			}
+		}
+		if (known) {
+			kind = type;
+			break;
+		}
+	}
+	AlbumsAsOtherEdition(releases, kind, code, found);
 	return true;
 }
 
@@ -562,6 +666,26 @@ Folded(const std::string& text)
 			folded += (char)tolower(c);
 	}
 	return folded;
+}
+
+
+// Whether an item is the one asked for: each name contains the other,
+// letters and digits only ("No Rain, No Rose" is "No Rain No Rose").
+static bool
+Matches(const MediaItem& item, const std::string& title,
+	const std::string& creator)
+{
+	auto like = [](const std::string& a, const std::string& b) {
+		std::string x = Folded(a), y = Folded(b);
+		if (x.empty() || y.empty())
+			return x.empty() == y.empty() || y.empty();
+		// A word in common is not enough: the shorter at least half.
+		if (std::min(x.size(), y.size()) * 2 < std::max(x.size(), y.size()))
+			return false;
+		return x.find(y) != std::string::npos || y.find(x) != std::string::npos;
+	};
+	return (title.empty() || like(item.title, title))
+		&& (creator.empty() || like(item.creator, creator));
 }
 
 
@@ -663,12 +787,46 @@ Catalog::Search(const std::string& title, const std::string& creator, int type,
 		return false;
 	std::vector<Candidate> music;
 	CandidatesFromReleaseSearch(document, std::string(), music);
+	std::vector<Candidate> weak;
+	bool good = false;
 	for (Candidate& candidate : music) {
 		candidate.item.barcode.clear();
 		if (type >= 0 && (int)candidate.item.type != type)
 			continue;
+		// Word matches ("No" and "Rose") come back too, and MusicBrainz
+		// scores the best of them 100: compare the names themselves.
+		if (!Matches(candidate.item, cleanTitle, cleanCreator)) {
+			candidate.score = std::min(candidate.score, 30);
+			weak.push_back(candidate);
+			continue;
+		}
+		good = true;
 		found.push_back(candidate);
 	}
+	if (!good && type >= 0 && type < (int)MediaType::Book
+		&& (!cleanTitle.empty())) {
+		// No edition of that kind is listed (many records and tapes are
+		// not): the album from any edition, as the user's kind.
+		std::string plain;
+		if (!cleanTitle.empty())
+			plain = "release:(" + LuceneEscape(cleanTitle) + ")";
+		if (!cleanCreator.empty())
+			plain += " AND artist:(" + LuceneEscape(cleanCreator) + ")";
+		json any;
+		std::string ignored;
+		if (_GetJson(fEndpoints.musicBrainz + "/release/?fmt=json&limit=25&query="
+				+ UrlEncode(plain), any, ignored, true)) {
+			std::vector<Candidate> releases;
+			CandidatesFromReleaseSearch(any, std::string(), releases, true);
+			// Only good matches: not every album with a word in common.
+			releases.erase(std::remove_if(releases.begin(), releases.end(),
+				[&](const Candidate& c) {
+					return !Matches(c.item, cleanTitle, cleanCreator);
+				}), releases.end());
+			AlbumsAsOtherEdition(releases, (MediaType)type, std::string(), found);
+		}
+	}
+	found.insert(found.end(), weak.begin(), weak.end());
 	// Equally good matches: the plain, original edition first (one disc,
 	// the earliest date), not a box set or a later reissue.
 	std::stable_sort(found.begin(), found.end(),
@@ -715,7 +873,22 @@ Catalog::_CompleteRelease(MediaItem& item, std::string& error)
 	}
 	MediaType scannedType = item.type;
 	std::string barcode = item.barcode;
+	MediaItem own = item;
 	ItemFromRelease(release, item);
+	if (!own.basedOn.empty()) {
+		// The album's details, the user's own edition.
+		if (item.firstReleased.empty())
+			item.firstReleased = item.released;
+		item.released.clear();
+		item.type = own.type;
+		item.format = own.format;
+		item.barcode = own.barcode;
+		item.catalogNumber.clear();
+		item.country.clear();
+		item.basedOn = own.basedOn;
+		for (Medium& medium : item.media)
+			medium.format = own.format;
+	}
 	if (item.barcode.empty())
 		item.barcode = barcode;
 	// Keep the user's choice when the release does not say.
@@ -725,8 +898,8 @@ Catalog::_CompleteRelease(MediaItem& item, std::string& error)
 		if (MediaTypeFromFormat(medium.format, type))
 			known = true;
 	}
-	if (!known)
-		item.type = scannedType;
+	if (!known || !own.basedOn.empty())
+		item.type = own.basedOn.empty() ? scannedType : own.type;
 
 	// The cover: this release's front, else the release group's.
 	const json& art = Member(release, "cover-art-archive");

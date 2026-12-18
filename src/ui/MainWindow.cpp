@@ -606,6 +606,7 @@ MainWindow::MessageReceived(BMessage* message)
 		case kScriptState:
 		case kScriptPageTab:
 		case kScriptScroll:
+		case kScriptRenderFrame:
 			_Script(message);
 			break;
 
@@ -691,6 +692,18 @@ MainWindow::_Script(BMessage* message)
 				fShelf->SetScrollPosition(message->GetFloat("y", 0));
 			reply.AddString("result", "ok");
 			break;
+		case kScriptRenderFrame:
+		{
+			if (fDetail == nullptr) {
+				reply.AddString("result", "nothing open");
+				break;
+			}
+			status_t status = fDetail->SaveFrame(message->GetFloat("progress", 0.5f),
+				message->GetBool("closing", false), message->GetString("path",
+					"/boot/home/airCase-frame.png"));
+			reply.AddString("result", status == B_OK ? "saved" : strerror(status));
+			break;
+		}
 		case kScriptState:
 		default:
 			reply.AddString("result", _StateJson().c_str());

@@ -98,3 +98,26 @@ The app answers these messages (and `hey`):
 | `acTB` | `tab` | page tab: 0 tracks, 1 details, 2 notes |
 | `acSR` | `y` | scroll the pages |
 | `acST` | | reply with the state as JSON |
+
+
+## Drawing at full density offscreen
+
+Animation frames and the page snapshots they use are drawn into canvases
+`Density()` times larger, their views scaled to match (`Offscreen`). On air/OS
+(December 2026) app_server scales a `BShape` by the current state's own scale
+only, not its parents', so a shape drawn inside `PushState()` on such a canvas
+comes out at 1x (and `ClipToShape()` is never scaled). `skin::FillShape()` and
+`skin::StrokeShape()` give a shape a state carrying the canvas's scale; use
+them for every shape. Rects, round rects, ellipses, polygons, bitmaps and
+clipping regions are scaled correctly. The turning cover is drawn in the
+canvas's own pixels, its strips sharing edges, so none is shaded twice.
+
+## When the catalogue does not list an edition
+
+Many records and tapes are not in MusicBrainz as that format. A search for a
+kind that finds no good match (titles and artists compared, not MusicBrainz's
+relative scores) offers the album from any edition, remade as the user's kind:
+`basedOn` records which edition the details came from, and the Details tab
+says so. A barcode that is not listed is tried by its first eleven digits
+(EAN form), which labels often share across an album's formats; this is used
+only when all the releases found are one album.

@@ -56,6 +56,7 @@ enum {
 	kScriptOpenScanner	= 'acSC',
 	kScriptPageTab		= 'acTB',	// "tab": int32
 	kScriptScroll		= 'acSR',	// "y": float
+	kScriptRenderFrame	= 'acRF',	// "progress" float, "closing" bool, "path"
 	kScriptAddSearch	= 'acAS',	// "title", "creator", "type" (key):
 									// add the best match
 };

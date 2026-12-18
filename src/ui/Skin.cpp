@@ -6,9 +6,12 @@
 
 #include <GradientLinear.h>
 #include <Screen.h>
+#include <Shape.h>
 #include <Region.h>
 #include <View.h>
 
+#include <map>
+#include <mutex>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -75,6 +78,73 @@ Dense(int logical)
 }
 
 }	// namespace
+
+
+namespace {
+
+std::mutex sCanvasLock;
+std::map<const BView*, float> sCanvases;
+
+}	// namespace
+
+
+void
+RegisterScaledCanvas(BView* view, float scale)
+{
+	std::lock_guard<std::mutex> lock(sCanvasLock);
+	if (scale <= 1.0f)
+		sCanvases.erase(view);
+	else
+		sCanvases[view] = scale;
+}
+
+
+float
+CanvasScale(const BView* view)
+{
+	std::lock_guard<std::mutex> lock(sCanvasLock);
+	auto found = sCanvases.find(view);
+	return found != sCanvases.end() ? found->second : 1.0f;
+}
+
+
+// The shape in a state of its own that carries the canvas's scale (and
+// none for the other primitives, which never see it).
+template<typename Draw>
+static void
+WithShapeScale(BView* view, Draw draw)
+{
+	float scale = CanvasScale(view);
+	if (scale <= 1.0f) {
+		draw();
+		return;
+	}
+	view->PushState();
+	view->SetScale(scale);
+	draw();
+	view->PopState();
+}
+
+
+void
+FillShape(BView* view, BShape* shape)
+{
+	WithShapeScale(view, [&] { view->FillShape(shape); });
+}
+
+
+void
+FillShape(BView* view, BShape* shape, const BGradient& gradient)
+{
+	WithShapeScale(view, [&] { view->FillShape(shape, gradient); });
+}
+
+
+void
+StrokeShape(BView* view, BShape* shape)
+{
+	WithShapeScale(view, [&] { view->StrokeShape(shape); });
+}
 
 
 float

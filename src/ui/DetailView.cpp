@@ -4,10 +4,15 @@
  */
 #include "DetailView.h"
 
+#include <BitmapStream.h>
+#include <File.h>
 #include <GradientLinear.h>
+#include <TranslatorFormats.h>
+#include <TranslatorRoster.h>
 #include <Window.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 
 #include "App.h"
@@ -23,8 +28,20 @@ using skin::S;
 
 namespace {
 
-const float kOpenSeconds = 1.05f;
-const float kCloseSeconds = 0.8f;
+// AIRCASE_ANIMATION_SLOWDOWN=20 runs them twenty times slower (to study).
+float
+Slowdown()
+{
+	static float factor = [] {
+		const char* value = getenv("AIRCASE_ANIMATION_SLOWDOWN");
+		float f = value != nullptr ? (float)atof(value) : 1.0f;
+		return f >= 1 ? f : 1.0f;
+	}();
+	return factor;
+}
+
+const float kOpenSeconds = 1.05f * Slowdown();
+const float kCloseSeconds = 0.8f * Slowdown();
 // The share of the animation spent flying; the rest opens the cover.
 const float kFlight = 0.42f;
 
@@ -357,25 +374,32 @@ DetailView::_DrawTurningCover(BView* target, float angle)
 	}
 
 	int strips = std::clamp((int)(width * fabsf(cosine) / 3), 10, 160);
-	auto project = [&](float u, float& x, float& h) {
+	// In the canvas's own pixels: each strip starts where the one before
+	// ended, so none overlap (an overlap was shaded twice: stripes) and
+	// none leave a gap.
+	float d = skin::CanvasScale(target);
+	if (d > 1)
+		target->SetScale(1.0f / d);
+	auto edge = [&](float u) {
 		float scale = distance / (distance - u * width * sine);
-		x = spine + u * width * cosine * scale;
-		h = height * scale;
+		return roundf((spine + u * width * cosine * scale) * d);
+	};
+	auto tall = [&](float u) {
+		return height * distance / (distance - u * width * sine);
 	};
 	uint8 shadeAlpha = front ? (uint8)(150 * powf(angle / 90, 1.6f))
 		: (uint8)(150 * powf((180 - angle) / 90, 1.6f));
+	float previous = edge(0);
 	for (int i = 0; i < strips; i++) {
 		float u0 = (float)i / strips, u1 = (float)(i + 1) / strips;
-		float x0, h0, x1, h1;
-		project(u0, x0, h0);
-		project(u1, x1, h1);
-		// Whole pixels, each strip overlapping the next by one: no seams.
-		float left = roundf(std::min(x0, x1)), right = roundf(std::max(x0, x1));
-		if (right < left + 1)
-			right = left + 1;
-		float h = roundf((h0 + h1) / 2);
-		BRect destination(left, roundf(centerY - h / 2), right,
-			roundf(centerY - h / 2) + h);
+		float next = edge(u1);
+		float left = std::min(previous, next), right = std::max(previous, next);
+		previous = next;
+		if (right <= left)
+			continue;
+		float h = roundf((tall(u0) + tall(u1)) / 2 * d);
+		float top = roundf(centerY * d - h / 2);
+		BRect destination(left, top, right - 1, top + h - 1);
 		// Front: the spine side is the cover's left; back: the left page's
 		// right edge (its gutter) is at the spine.
 		float s0 = front ? u0 : 1 - u1, s1 = front ? u1 : 1 - u0;
@@ -462,6 +486,39 @@ DetailView::Draw(BRect updateRect)
 	SetDrawingMode(B_OP_COPY);
 	skin::DrawDense(this, fOffscreen.Canvas(), fOffscreen.Area(), bounds, true);
 	fFrames++;
+}
+
+
+status_t
+DetailView::SaveFrame(float progress, bool closing, const char* path)
+{
+	if (fLeftBitmap == nullptr || fRightBitmap == nullptr)
+		_RenderPages();
+	State state = fState;
+	BRect end = fEnd;
+	fState = closing ? kClosing : kOpening;
+	if (closing && !fEnd.IsValid())
+		fEnd = fStart;
+	BRect bounds = Bounds();
+	BView* target = fOffscreen.Begin(bounds.IntegerWidth() + 1,
+		bounds.IntegerHeight() + 1);
+	_DrawFrame(target, std::clamp(progress, 0.0f, 1.0f));
+	BBitmap* frame = fOffscreen.End();
+	fState = state;
+	fEnd = end;
+	if (frame == nullptr)
+		return B_NO_MEMORY;
+	BBitmapStream stream(frame);
+	BFile file(path, B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+	status_t status = file.InitCheck();
+	if (status == B_OK) {
+		status = BTranslatorRoster::Default()->Translate(&stream, nullptr,
+			nullptr, &file, B_PNG_FORMAT);
+	}
+	BBitmap* back = nullptr;
+	stream.DetachBitmap(&back);
+	delete back;
+	return status;
 }
 
 

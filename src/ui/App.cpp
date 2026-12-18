@@ -431,6 +431,7 @@ App::MessageReceived(BMessage* message)
 		case kScriptState:
 		case kScriptPageTab:
 		case kScriptScroll:
+		case kScriptRenderFrame:
 			_Script(message);
 			break;
 

@@ -239,7 +239,8 @@ ToJson(const MediaItem& item)
 		{ "added", item.added }, { "format", item.format },
 		{ "label", item.label }, { "catalogNumber", item.catalogNumber },
 		{ "country", item.country }, { "language", item.language },
-		{ "edition", item.edition }, { "genres", item.genres },
+		{ "edition", item.edition }, { "basedOn", item.basedOn },
+		{ "genres", item.genres },
 		{ "pages", item.pages }, { "description", item.description },
 		{ "source", item.source }, { "sourceUrl", item.sourceUrl },
 		{ "coverUrl", item.coverUrl }, { "coverFile", item.coverFile },
@@ -326,6 +327,7 @@ FromJson(const json& value, MediaItem& item)
 	item.country = String(value, "country");
 	item.language = String(value, "language");
 	item.edition = String(value, "edition");
+	item.basedOn = String(value, "basedOn");
 	item.genres.clear();
 	auto genres = value.find("genres");
 	if (genres != value.end() && genres->is_array()) {

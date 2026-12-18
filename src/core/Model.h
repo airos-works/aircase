@@ -98,6 +98,9 @@ struct MediaItem {
 	std::string country;
 	std::string language;
 	std::string edition;		// "Remastered", "First edition"
+	// When the catalogue does not list this edition, the one its album
+	// details come from ("CD, 2017"); empty when it is this edition.
+	std::string basedOn;
 	std::vector<std::string> genres;
 	int pages = 0;				// books
 	std::string description;	// the release's or the book's own text

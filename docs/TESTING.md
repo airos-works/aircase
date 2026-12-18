@@ -49,4 +49,12 @@ OUTDIR` draws two (a CD and a paperback) to copy to the device:
     hey $S acOP with index=0
     hey $S acTB with tab=1
     hey $S acST            # the state as JSON
+    hey $S acRF with progress="float(0.7)" and path=/boot/home/frame.png
+                           # the open item's animation at 70%, as a PNG
+                           # (add closing=true for the closing animation)
     hey $S acCL
+
+`AIRCASE_ANIMATION_SLOWDOWN=30` runs the opening and closing animations thirty
+times slower. `acRF` renders a frame without showing it, so the animation can
+be checked without taking over the screen; its PNG has an alpha channel that
+the screen ignores (flatten it before scaling it down to look at).

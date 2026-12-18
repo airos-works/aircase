@@ -106,9 +106,16 @@ private:
 };
 
 // Parsers, exposed for tests.
+// anyFormat: also releases airCase does not catalog (digital...), and with
+// other barcodes (for AsOtherEdition()).
 void CandidatesFromReleaseSearch(const json& document, const std::string& code,
-	std::vector<Candidate>& found);
+	std::vector<Candidate>& found, bool anyFormat = false);
 void ItemFromRelease(const json& release, MediaItem& item);
+// The albums among `releases` (one candidate each, the fullest edition),
+// remade as the user's own edition of `type` that the catalogue does not
+// list: its details from the other edition, its own format and barcode.
+void AlbumsAsOtherEdition(std::vector<Candidate>& releases, MediaType type,
+	const std::string& barcode, std::vector<Candidate>& found);
 void CandidateFromEdition(const json& edition, const std::string& isbn,
 	Candidate& candidate);
 // "2×CD", "12\" Vinyl + CD"

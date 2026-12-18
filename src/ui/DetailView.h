@@ -41,6 +41,9 @@ public:
 	void ImageLoaded(const std::string& path, BBitmap* cover);
 	void SetTab(int32 tab);
 	void ScrollPages(float y);
+	// For tests: renders the animation at `progress` (0 closed, 1 open),
+	// opening or closing, into a PNG file.
+	status_t SaveFrame(float progress, bool closing, const char* path);
 	json StateJson() const;
 
 	void AttachedToWindow() override;
