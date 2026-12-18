@@ -1,0 +1,1113 @@
+/*
+ * Copyright 2026, air/OS contributors.
+ * Distributed under the terms of the MIT License.
+ */
+#include "Lookup.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <set>
+#include <thread>
+
+#include "Barcode.h"
+#include "Library.h"
+
+namespace aircase {
+
+namespace {
+
+std::string
+Str(const json& value, const char* key)
+{
+	if (!value.is_object())
+		return std::string();
+	auto found = value.find(key);
+	if (found == value.end())
+		return std::string();
+	if (found->is_string())
+		return found->get<std::string>();
+	if (found->is_number_integer())
+		return std::to_string(found->get<int64_t>());
+	return std::string();
+}
+
+
+int64_t
+Int(const json& value, const char* key)
+{
+	if (!value.is_object())
+		return 0;
+	auto found = value.find(key);
+	if (found == value.end() || !found->is_number())
+		return 0;
+	return found->get<int64_t>();
+}
+
+
+const json&
+Member(const json& value, const char* key)
+{
+	static const json kNull;
+	if (!value.is_object())
+		return kNull;
+	auto found = value.find(key);
+	return found == value.end() ? kNull : *found;
+}
+
+
+std::string
+Replace(std::string text, const std::string& from, const std::string& to)
+{
+	size_t at = text.find(from);
+	if (at != std::string::npos)
+		text.replace(at, from.size(), to);
+	return text;
+}
+
+
+// Escapes Lucene's special characters in a user's words.
+std::string
+LuceneEscape(const std::string& text)
+{
+	std::string out;
+	for (char c : text) {
+		if (strchr("+-&|!(){}[]^\"~*?:\\/", c) != nullptr)
+			out += '\\';
+		out += c;
+	}
+	return out;
+}
+
+
+std::string
+JoinNonEmpty(const std::vector<std::string>& parts, const char* separator)
+{
+	std::string out;
+	for (const std::string& part : parts) {
+		if (part.empty())
+			continue;
+		if (!out.empty())
+			out += separator;
+		out += part;
+	}
+	return out;
+}
+
+
+std::string
+LanguageName(const std::string& code)
+{
+	static const std::map<std::string, std::string> kNames = {
+		{ "eng", "English" }, { "fre", "French" }, { "fra", "French" },
+		{ "ger", "German" }, { "deu", "German" }, { "spa", "Spanish" },
+		{ "ita", "Italian" }, { "jpn", "Japanese" }, { "por", "Portuguese" },
+		{ "dut", "Dutch" }, { "nld", "Dutch" }, { "swe", "Swedish" },
+		{ "rus", "Russian" }, { "chi", "Chinese" }, { "zho", "Chinese" },
+		{ "kor", "Korean" }, { "pol", "Polish" }, { "dan", "Danish" },
+		{ "nor", "Norwegian" }, { "fin", "Finnish" }, { "lat", "Latin" },
+		{ "gre", "Greek" }, { "ell", "Greek" }, { "heb", "Hebrew" },
+		{ "ara", "Arabic" }, { "hin", "Hindi" }, { "tur", "Turkish" },
+		{ "cze", "Czech" }, { "ces", "Czech" }, { "hun", "Hungarian" },
+	};
+	auto found = kNames.find(code);
+	return found != kNames.end() ? found->second : code;
+}
+
+
+// MusicBrainz: one request a second for the whole program.
+std::mutex sMusicBrainzLock;
+std::chrono::steady_clock::time_point sLastMusicBrainz;
+
+}	// namespace
+
+
+// #pragma mark - Endpoints
+
+
+Endpoints
+Endpoints::WithBase(const std::string& base)
+{
+	Endpoints endpoints;
+	endpoints.musicBrainz = base + "/musicbrainz/ws/2";
+	endpoints.coverArt = base + "/coverart";
+	endpoints.openLibrary = base + "/openlibrary";
+	endpoints.openLibraryCovers = base + "/olcovers";
+	endpoints.wikidata = base + "/wikidata/w/api.php";
+	endpoints.wikipedia = base + "/wikipedia/%s/api/rest_v1";
+	return endpoints;
+}
+
+
+Endpoints
+Endpoints::FromEnvironment()
+{
+	const char* base = getenv("AIRCASE_API_BASE");
+	if (base != nullptr && base[0] != '\0')
+		return WithBase(base);
+	return Endpoints();
+}
+
+
+// #pragma mark - parsers
+
+
+std::string
+ArtistCreditName(const json& credit)
+{
+	std::string name;
+	if (!credit.is_array())
+		return name;
+	for (const json& part : credit) {
+		std::string partName = Str(part, "name");
+		if (partName.empty())
+			partName = Str(Member(part, "artist"), "name");
+		name += partName + Str(part, "joinphrase");
+	}
+	return Trim(name);
+}
+
+
+std::string
+DescribeFormats(const std::vector<Medium>& media)
+{
+	// Count runs of the same format: "2×CD + DVD".
+	std::vector<std::pair<std::string, int>> counts;
+	for (const Medium& medium : media) {
+		std::string format = medium.format.empty() ? "Unknown format"
+			: medium.format;
+		if (!counts.empty() && counts.back().first == format)
+			counts.back().second++;
+		else
+			counts.push_back({ format, 1 });
+	}
+	std::string out;
+	for (auto& entry : counts) {
+		if (!out.empty())
+			out += " + ";
+		if (entry.second > 1)
+			out += std::to_string(entry.second) + "\u00d7";
+		out += entry.first;
+	}
+	return out;
+}
+
+
+std::string
+OpenLibraryText(const json& value)
+{
+	if (value.is_string())
+		return Trim(value.get<std::string>());
+	if (value.is_object())
+		return Trim(Str(value, "value"));
+	return std::string();
+}
+
+
+void
+ItemFromRelease(const json& release, MediaItem& item)
+{
+	item.title = Str(release, "title");
+	item.creator = ArtistCreditName(Member(release, "artist-credit"));
+	item.released = NormalizeDate(Str(release, "date"));
+	item.country = Str(release, "country");
+	std::string barcode = Str(release, "barcode");
+	if (!barcode.empty())
+		item.barcode = barcode;
+	std::string id = Str(release, "id");
+	item.source = "musicbrainz:" + id;
+	item.sourceUrl = "https://musicbrainz.org/release/" + id;
+	item.edition = Str(release, "disambiguation");
+
+	const json& group = Member(release, "release-group");
+	std::string first = NormalizeDate(Str(group, "first-release-date"));
+	if (!first.empty() && first != item.released)
+		item.firstReleased = first;
+
+	const json& labels = Member(release, "label-info");
+	if (labels.is_array() && !labels.empty()) {
+		item.label = Str(Member(labels[0], "label"), "name");
+		item.catalogNumber = Str(labels[0], "catalog-number");
+	}
+
+	const json& languageInfo = Member(release, "text-representation");
+	std::string language = Str(languageInfo, "language");
+	if (!language.empty() && language != "zxx" && language != "mul")
+		item.language = LanguageName(language);
+
+	item.media.clear();
+	const json& media = Member(release, "media");
+	if (media.is_array()) {
+		for (const json& entry : media) {
+			Medium medium;
+			medium.number = (int)Int(entry, "position");
+			if (medium.number <= 0)
+				medium.number = (int)item.media.size() + 1;
+			medium.format = Str(entry, "format");
+			medium.title = Str(entry, "title");
+			const json& tracks = Member(entry, "tracks");
+			if (tracks.is_array()) {
+				for (const json& t : tracks) {
+					Track track;
+					track.position = Str(t, "number");
+					if (track.position.empty())
+						track.position = std::to_string(Int(t, "position"));
+					track.title = Str(t, "title");
+					track.lengthMs = Int(t, "length");
+					const json& recording = Member(t, "recording");
+					if (track.lengthMs == 0)
+						track.lengthMs = Int(recording, "length");
+					if (track.title.empty())
+						track.title = Str(recording, "title");
+					std::string trackArtist = ArtistCreditName(
+						Member(t, "artist-credit"));
+					if (!trackArtist.empty() && trackArtist != item.creator)
+						track.artist = trackArtist;
+					medium.tracks.push_back(track);
+				}
+			}
+			item.media.push_back(medium);
+		}
+	}
+	item.format = DescribeFormats(item.media);
+	if (item.media.empty())
+		item.format.clear();
+
+	// The type from the first medium airCase knows.
+	item.type = MediaType::CD;
+	for (const Medium& medium : item.media) {
+		MediaType type;
+		if (MediaTypeFromFormat(medium.format, type)) {
+			item.type = type;
+			break;
+		}
+	}
+
+	// Genres: the release group's, most voted first; else the release's.
+	item.genres.clear();
+	for (const json* source : { &Member(group, "genres"), &Member(release, "genres") }) {
+		if (!source->is_array() || source->empty())
+			continue;
+		std::vector<std::pair<int64_t, std::string>> ranked;
+		for (const json& genre : *source)
+			ranked.push_back({ Int(genre, "count"), Str(genre, "name") });
+		std::stable_sort(ranked.begin(), ranked.end(),
+			[](const auto& a, const auto& b) { return a.first > b.first; });
+		for (auto& entry : ranked) {
+			if (item.genres.size() >= 5)
+				break;
+			if (!entry.second.empty())
+				item.genres.push_back(entry.second);
+		}
+		break;
+	}
+}
+
+
+void
+CandidatesFromReleaseSearch(const json& document, const std::string& code,
+	std::vector<Candidate>& found)
+{
+	const json& releases = Member(document, "releases");
+	if (!releases.is_array())
+		return;
+	std::set<std::string> seen;
+	for (const json& release : releases) {
+		Candidate candidate;
+		ItemFromRelease(release, candidate.item);
+		candidate.score = (int)Int(release, "score");
+		// Search results carry formats but no tracks.
+		bool known = false, any = false;
+		for (const Medium& medium : candidate.item.media) {
+			any = true;
+			MediaType type;
+			if (MediaTypeFromFormat(medium.format, type))
+				known = true;
+		}
+		if (any && !known) {
+			// Only DVDs, files...: nothing airCase catalogs, unless the
+			// format is simply not entered.
+			bool unknownFormat = false;
+			for (const Medium& medium : candidate.item.media) {
+				if (medium.format.empty())
+					unknownFormat = true;
+			}
+			if (!unknownFormat)
+				continue;
+		}
+		if (!code.empty() && !candidate.item.barcode.empty()
+			&& !SameBarcode(candidate.item.barcode, code))
+			continue;
+		if (candidate.item.barcode.empty())
+			candidate.item.barcode = code;
+		candidate.summary = JoinNonEmpty({
+			candidate.item.format.empty() ? std::string("Format unknown")
+				: candidate.item.format,
+			candidate.item.country,
+			candidate.item.released.substr(0, 4),
+			candidate.item.label, candidate.item.catalogNumber }, " \u00b7 ");
+		// The same edition entered twice looks the same to the user.
+		std::string key = candidate.item.title + "|" + candidate.item.creator
+			+ "|" + candidate.summary;
+		if (!seen.insert(key).second)
+			continue;
+		found.push_back(candidate);
+	}
+	std::stable_sort(found.begin(), found.end(),
+		[](const Candidate& a, const Candidate& b) {
+			if (a.score != b.score)
+				return a.score > b.score;
+			// Dated releases first: the undated are usually sketchy entries.
+			return !a.item.released.empty() && b.item.released.empty();
+		});
+}
+
+
+void
+CandidateFromEdition(const json& edition, const std::string& isbn,
+	Candidate& candidate)
+{
+	MediaItem& item = candidate.item;
+	item.type = MediaType::Book;
+	item.title = Str(edition, "title");
+	std::string subtitle = Str(edition, "subtitle");
+	if (!subtitle.empty())
+		item.title += ": " + subtitle;
+	item.barcode = isbn;
+	item.released = NormalizeDate(Str(edition, "publish_date"));
+	const json& publishers = Member(edition, "publishers");
+	if (publishers.is_array() && !publishers.empty() && publishers[0].is_string())
+		item.label = publishers[0].get<std::string>();
+	item.format = Str(edition, "physical_format");
+	if (!item.format.empty())
+		item.format[0] = (char)toupper((unsigned char)item.format[0]);
+	item.pages = (int)Int(edition, "number_of_pages");
+	item.edition = Str(edition, "edition_name");
+	const json& languages = Member(edition, "languages");
+	if (languages.is_array() && !languages.empty()) {
+		std::string key = Str(languages[0], "key");
+		size_t slash = key.rfind('/');
+		item.language = LanguageName(slash == std::string::npos ? key
+			: key.substr(slash + 1));
+	}
+	std::string key = Str(edition, "key");
+	item.source = "openlibrary:" + key;
+	item.sourceUrl = "https://openlibrary.org" + key;
+	item.description = OpenLibraryText(Member(edition, "description"));
+	std::string by = Str(edition, "by_statement");
+	if (!by.empty())
+		item.creator = Trim(by);
+	candidate.summary = JoinNonEmpty({ item.format.empty() ? "Book" : item.format,
+		item.label, item.released.substr(0, 4),
+		item.pages > 0 ? std::to_string(item.pages) + " pages" : "" }, " \u00b7 ");
+	candidate.score = 100;
+}
+
+
+// #pragma mark - Catalog
+
+
+Catalog::Catalog(Http& http, const Endpoints& endpoints)
+	:
+	fHttp(http),
+	fEndpoints(endpoints),
+	fLanguage("en"),
+	fCancelled(nullptr)
+{
+}
+
+
+HttpResponse
+Catalog::_Get(const std::string& url, bool musicBrainz)
+{
+	HttpRequest request;
+	request.url = url;
+	request.followRedirects = true;
+	request.timeout = 30;
+	request.headers.push_back({ "Accept", "application/json" });
+	HttpResponse response;
+	// MusicBrainz is often busy for a few seconds at a time: up to six
+	// tries over about half a minute.
+	const int attempts = musicBrainz ? 6 : 3;
+	for (int attempt = 0; attempt < attempts; attempt++) {
+		if (fCancelled != nullptr && *fCancelled) {
+			response = HttpResponse();
+			response.error = "cancelled";
+			return response;
+		}
+		if (musicBrainz) {
+			std::lock_guard<std::mutex> lock(sMusicBrainzLock);
+			auto next = sLastMusicBrainz + std::chrono::milliseconds(1100);
+			auto now = std::chrono::steady_clock::now();
+			if (now < next)
+				std::this_thread::sleep_for(next - now);
+			sLastMusicBrainz = std::chrono::steady_clock::now();
+		}
+		fRequests.push_back("GET " + url);
+		response = fHttp.Perform(request, fCancelled);
+		// MusicBrainz says 503 when we (or everyone) ask too often.
+		if ((response.status == 503 || response.status == 429)
+			&& attempt + 1 < attempts) {
+			// Sleep in small steps so a cancel is not kept waiting.
+			int waitMs = std::min(10000, 1500 * (attempt + 1));
+			for (int slept = 0; slept < waitMs; slept += 250) {
+				if (fCancelled != nullptr && *fCancelled)
+					break;
+				std::this_thread::sleep_for(std::chrono::milliseconds(250));
+			}
+			continue;
+		}
+		break;
+	}
+	return response;
+}
+
+
+bool
+Catalog::_GetJson(const std::string& url, json& value, std::string& error,
+	bool musicBrainz)
+{
+	HttpResponse response = _Get(url, musicBrainz);
+	if (response.status == 0) {
+		error = response.error.empty() ? "no connection" : response.error;
+		return false;
+	}
+	if (response.status == 404) {
+		value = json();
+		return true;
+	}
+	if (!response.Ok()) {
+		error = "the server answered " + std::to_string(response.status);
+		return false;
+	}
+	value = json::parse(response.body, nullptr, false);
+	if (value.is_discarded()) {
+		error = "the server's answer could not be read";
+		return false;
+	}
+	return true;
+}
+
+
+bool
+Catalog::FindByBarcode(const std::string& code, std::vector<Candidate>& found,
+	std::string& error)
+{
+	found.clear();
+	bool isbn = code.size() == 13
+		&& (code.compare(0, 3, "978") == 0 || code.compare(0, 3, "979") == 0);
+	if (isbn) {
+		if (!_FindBook(code, found, error))
+			return false;
+		if (!found.empty())
+			return true;
+		// Audiobooks and the odd CD carry ISBNs too.
+	}
+	return _FindMusic(code, found, error);
+}
+
+
+bool
+Catalog::_FindMusic(const std::string& code, std::vector<Candidate>& found,
+	std::string& error)
+{
+	// Barcodes are entered as printed: UPC-A with 12 digits, EAN with 13.
+	std::string query = "barcode:" + code;
+	if (code.size() == 13 && code[0] == '0')
+		query += " OR barcode:" + code.substr(1);
+	else if (code.size() == 12)
+		query += " OR barcode:0" + code;
+	json document;
+	if (!_GetJson(fEndpoints.musicBrainz + "/release/?fmt=json&limit=25&query="
+			+ UrlEncode(query), document, error, true))
+		return false;
+	CandidatesFromReleaseSearch(document, code, found);
+	return true;
+}
+
+
+bool
+Catalog::_FindBook(const std::string& isbn, std::vector<Candidate>& found,
+	std::string& error)
+{
+	json edition;
+	if (!_GetJson(fEndpoints.openLibrary + "/isbn/" + isbn + ".json", edition,
+			error))
+		return false;
+	if (!edition.is_object() || Str(edition, "title").empty())
+		return true;
+	Candidate candidate;
+	CandidateFromEdition(edition, isbn, candidate);
+	found.push_back(candidate);
+	return true;
+}
+
+
+bool
+Catalog::Search(const std::string& title, const std::string& creator, int type,
+	std::vector<Candidate>& found, std::string& error)
+{
+	found.clear();
+	std::string cleanTitle = Trim(title), cleanCreator = Trim(creator);
+	if (cleanTitle.empty() && cleanCreator.empty())
+		return true;
+
+	if (type == (int)MediaType::Book || type < 0) {
+		std::string url = fEndpoints.openLibrary + "/search.json?limit=12"
+			"&fields=key,title,subtitle,author_name,author_key,first_publish_year,"
+			"isbn,cover_i,edition_key,publisher,number_of_pages_median";
+		if (!cleanTitle.empty())
+			url += "&title=" + UrlEncode(cleanTitle);
+		if (!cleanCreator.empty())
+			url += "&author=" + UrlEncode(cleanCreator);
+		json document;
+		if (!_GetJson(url, document, error))
+			return false;
+		const json& docs = Member(document, "docs");
+		if (docs.is_array()) {
+			for (const json& doc : docs) {
+				Candidate candidate;
+				MediaItem& item = candidate.item;
+				item.type = MediaType::Book;
+				item.title = Str(doc, "title");
+				std::string subtitle = Str(doc, "subtitle");
+				if (!subtitle.empty())
+					item.title += ": " + subtitle;
+				const json& authors = Member(doc, "author_name");
+				if (authors.is_array()) {
+					std::vector<std::string> names;
+					for (const json& name : authors) {
+						if (name.is_string() && names.size() < 3)
+							names.push_back(name.get<std::string>());
+					}
+					item.creator = JoinNonEmpty(names, ", ");
+				}
+				int64_t year = Int(doc, "first_publish_year");
+				if (year > 0)
+					item.firstReleased = std::to_string(year);
+				std::string key = Str(doc, "key");
+				item.source = "openlibrary:" + key;
+				item.sourceUrl = "https://openlibrary.org" + key;
+				int64_t cover = Int(doc, "cover_i");
+				if (cover > 0)
+					item.coverUrl = fEndpoints.openLibraryCovers + "/b/id/"
+						+ std::to_string(cover) + "-L.jpg";
+				item.pages = (int)Int(doc, "number_of_pages_median");
+				const json& publishers = Member(doc, "publisher");
+				if (publishers.is_array() && !publishers.empty()
+					&& publishers[0].is_string())
+					item.label = publishers[0].get<std::string>();
+				candidate.summary = JoinNonEmpty({ "Book",
+					year > 0 ? std::to_string(year) : "", item.label }, " \u00b7 ");
+				candidate.score = 90 - (int)found.size();
+				found.push_back(candidate);
+			}
+		}
+		if (type == (int)MediaType::Book)
+			return true;
+	}
+
+	std::string query;
+	if (!cleanTitle.empty())
+		query = "release:(" + LuceneEscape(cleanTitle) + ")";
+	if (!cleanCreator.empty()) {
+		if (!query.empty())
+			query += " AND ";
+		query += "artist:(" + LuceneEscape(cleanCreator) + ")";
+	}
+	// MusicBrainz matches format names whole.
+	static const char* kFormatQuery[] = {
+		"format:(\"12\\\" Vinyl\" OR \"10\\\" Vinyl\" OR \"7\\\" Vinyl\" OR \"Vinyl\")",
+		"format:(\"CD\" OR \"Enhanced CD\" OR \"HDCD\" OR \"SHM-CD\" OR \"Blu-spec CD\""
+			" OR \"Copy Control CD\" OR \"Hybrid SACD\" OR \"SACD\" OR \"CD-R\")",
+		"format:(\"Cassette\" OR \"Microcassette\")",
+		"format:(\"MiniDisc\")"
+	};
+	if (type >= 0 && type < (int)MediaType::Book)
+		query += std::string(" AND ") + kFormatQuery[type];
+	json document;
+	if (!_GetJson(fEndpoints.musicBrainz + "/release/?fmt=json&limit=25&query="
+			+ UrlEncode(query), document, error, true))
+		return false;
+	std::vector<Candidate> music;
+	CandidatesFromReleaseSearch(document, std::string(), music);
+	for (Candidate& candidate : music) {
+		candidate.item.barcode.clear();
+		if (type >= 0 && (int)candidate.item.type != type)
+			continue;
+		found.push_back(candidate);
+	}
+	// Equally good matches: the plain, original edition first (one disc,
+	// the earliest date), not a box set or a later reissue.
+	std::stable_sort(found.begin(), found.end(),
+		[](const Candidate& a, const Candidate& b) {
+			if (a.score != b.score)
+				return a.score > b.score;
+			if (a.item.type == MediaType::Book || b.item.type == MediaType::Book)
+				return false;
+			size_t mediaA = std::max<size_t>(1, a.item.media.size());
+			size_t mediaB = std::max<size_t>(1, b.item.media.size());
+			if (mediaA != mediaB)
+				return mediaA < mediaB;
+			if (a.item.released.empty() != b.item.released.empty())
+				return !a.item.released.empty();
+			return a.item.released < b.item.released;
+		});
+	return true;
+}
+
+
+bool
+Catalog::Complete(MediaItem& item, std::string& error)
+{
+	if (item.source.compare(0, 12, "musicbrainz:") == 0)
+		return _CompleteRelease(item, error);
+	if (item.source.compare(0, 12, "openlibrary:") == 0)
+		return _CompleteBook(item, error);
+	return true;
+}
+
+
+bool
+Catalog::_CompleteRelease(MediaItem& item, std::string& error)
+{
+	std::string id = item.source.substr(12);
+	json release;
+	if (!_GetJson(fEndpoints.musicBrainz + "/release/" + UrlEncode(id)
+			+ "?fmt=json&inc=recordings+artist-credits+labels+release-groups"
+			"+genres+media", release, error, true))
+		return false;
+	if (!release.is_object() || Str(release, "id").empty()) {
+		error = "MusicBrainz no longer has this release";
+		return false;
+	}
+	MediaType scannedType = item.type;
+	std::string barcode = item.barcode;
+	ItemFromRelease(release, item);
+	if (item.barcode.empty())
+		item.barcode = barcode;
+	// Keep the user's choice when the release does not say.
+	bool known = false;
+	for (const Medium& medium : item.media) {
+		MediaType type;
+		if (MediaTypeFromFormat(medium.format, type))
+			known = true;
+	}
+	if (!known)
+		item.type = scannedType;
+
+	// The cover: this release's front, else the release group's.
+	const json& art = Member(release, "cover-art-archive");
+	const json& group = Member(release, "release-group");
+	auto front = art.is_object() ? art.find("front") : art.end();
+	if (art.is_object() && front != art.end() && front->is_boolean()
+		&& front->get<bool>())
+		item.coverUrl = fEndpoints.coverArt + "/release/" + id + "/front-1200";
+	else if (!Str(group, "id").empty())
+		item.coverUrl = fEndpoints.coverArt + "/release-group/" + Str(group, "id")
+			+ "/front-1200";
+
+	// What Wikipedia says about the album.
+	if (!Str(group, "id").empty()) {
+		json groupDetails;
+		std::string ignored;
+		if (_GetJson(fEndpoints.musicBrainz + "/release-group/"
+				+ Str(group, "id") + "?fmt=json&inc=url-rels", groupDetails,
+				ignored, true)) {
+			std::string wikidata, wikipedia;
+			const json& relations = Member(groupDetails, "relations");
+			if (relations.is_array()) {
+				for (const json& relation : relations) {
+					std::string url = Str(Member(relation, "url"), "resource");
+					if (Str(relation, "type") == "wikidata")
+						wikidata = url.substr(url.rfind('/') + 1);
+					else if (Str(relation, "type") == "wikipedia")
+						wikipedia = url;
+				}
+			}
+			std::string summary, image, page;
+			if ((!wikidata.empty() && _WikipediaFromWikidata(wikidata, summary,
+					image, page))
+				|| (!wikipedia.empty() && _WikipediaSummary(
+					UrlDecode(wikipedia.substr(wikipedia.rfind('/') + 1)),
+					summary, image, page))) {
+				item.description = summary;
+				if (item.sourceUrl.empty())
+					item.sourceUrl = page;
+			}
+		}
+	}
+
+	// The artists (at most three: compilations credit many).
+	item.creators.clear();
+	const json& credit = Member(release, "artist-credit");
+	if (credit.is_array()) {
+		for (const json& part : credit) {
+			if (item.creators.size() >= 3 || (fCancelled != nullptr && *fCancelled))
+				break;
+			_AddArtist(item, part);
+		}
+	}
+	return true;
+}
+
+
+void
+Catalog::_AddArtist(MediaItem& item, const json& credit)
+{
+	const json& artist = Member(credit, "artist");
+	std::string id = Str(artist, "id");
+	Person person;
+	person.name = Str(artist, "name");
+	person.kind = Str(artist, "type");
+	if (id.empty() || person.name.empty())
+		return;
+	// "Various Artists" is a placeholder, not someone to read about.
+	if (id == "89ad4ac3-39f7-470e-963a-56509c546377")
+		return;
+	person.id = "mb:" + id;
+	json details;
+	std::string error;
+	if (_GetJson(fEndpoints.musicBrainz + "/artist/" + id
+			+ "?fmt=json&inc=url-rels", details, error, true)
+		&& details.is_object()) {
+		const json& span = Member(details, "life-span");
+		std::string begin = Str(span, "begin").substr(0, 4);
+		std::string end = Str(span, "end").substr(0, 4);
+		bool ended = Member(span, "ended").is_boolean()
+			&& Member(span, "ended").get<bool>();
+		if (!begin.empty())
+			person.lifeSpan = begin + " \u2013 " + (end.empty()
+				? (ended ? std::string("?") : std::string(
+					person.kind == "Person" ? "" : "present")) : end);
+		if (person.lifeSpan.size() > 4 && person.lifeSpan.back() == ' ')
+			person.lifeSpan = "born " + begin;
+		person.area = Str(Member(details, "area"), "name");
+		std::string wikidata, wikipedia;
+		const json& relations = Member(details, "relations");
+		if (relations.is_array()) {
+			for (const json& relation : relations) {
+				std::string url = Str(Member(relation, "url"), "resource");
+				std::string type = Str(relation, "type");
+				if (type == "wikidata")
+					wikidata = url.substr(url.rfind('/') + 1);
+				else if (type == "wikipedia")
+					wikipedia = url;
+			}
+		}
+		std::string summary, image, page;
+		if ((!wikidata.empty() && _WikipediaFromWikidata(wikidata, summary,
+				image, page))
+			|| (!wikipedia.empty() && _WikipediaSummary(
+				UrlDecode(wikipedia.substr(wikipedia.rfind('/') + 1)), summary,
+				image, page))) {
+			person.summary = summary;
+			person.summarySource = "Wikipedia";
+			person.imageUrl = image;
+			person.pageUrl = page;
+		}
+	}
+	if (person.pageUrl.empty())
+		person.pageUrl = "https://musicbrainz.org/artist/" + id;
+	item.creators.push_back(person);
+}
+
+
+bool
+Catalog::_CompleteBook(MediaItem& item, std::string& error)
+{
+	std::string key = item.source.substr(12);
+	json edition, work;
+	std::string workKey;
+	if (key.compare(0, 7, "/books/") == 0) {
+		if (!_GetJson(fEndpoints.openLibrary + key + ".json", edition, error))
+			return false;
+		if (edition.is_object() && !Str(edition, "title").empty()) {
+			Candidate candidate;
+			std::string isbn = item.barcode;
+			std::string coverUrl = item.coverUrl;
+			UserData user = item.user;
+			CandidateFromEdition(edition, isbn, candidate);
+			std::string id = item.id;
+			int64_t added = item.added;
+			std::string photo = item.photoFile;
+			item = candidate.item;
+			item.id = id;
+			item.added = added;
+			item.photoFile = photo;
+			item.user = user;
+			item.coverUrl = coverUrl;
+		}
+		const json& works = Member(edition, "works");
+		if (works.is_array() && !works.empty())
+			workKey = Str(works[0], "key");
+	} else if (key.compare(0, 7, "/works/") == 0)
+		workKey = key;
+
+	if (!workKey.empty()) {
+		std::string ignored;
+		_GetJson(fEndpoints.openLibrary + workKey + ".json", work, ignored);
+	}
+
+	// Description and subjects from the work.
+	if (item.description.empty())
+		item.description = OpenLibraryText(Member(work, "description"));
+	std::string first = NormalizeDate(Str(work, "first_publish_date"));
+	if (first.empty() && !workKey.empty()) {
+		// Works rarely carry the date; the search index has the year.
+		json found;
+		std::string ignored;
+		if (_GetJson(fEndpoints.openLibrary + "/search.json?fields=key,"
+				"first_publish_year&q=" + UrlEncode("key:" + workKey), found,
+				ignored)) {
+			const json& docs = Member(found, "docs");
+			if (docs.is_array() && !docs.empty()) {
+				int64_t year = Int(docs[0], "first_publish_year");
+				if (year > 0)
+					first = std::to_string(year);
+			}
+		}
+	}
+	if (!first.empty() && first.substr(0, 4) != item.released.substr(0, 4))
+		item.firstReleased = first;
+	item.genres.clear();
+	const json& subjects = Member(work, "subjects");
+	if (subjects.is_array()) {
+		for (const json& subject : subjects) {
+			if (item.genres.size() >= 6)
+				break;
+			if (!subject.is_string())
+				continue;
+			std::string name = subject.get<std::string>();
+			// Open Library's subjects include shelving noise.
+			if (name.find(':') != std::string::npos || name.size() > 32
+				|| name.find("Accessible book") != std::string::npos
+				|| name.find("Protected DAISY") != std::string::npos
+				|| name.find("Lending library") != std::string::npos
+				|| name.find("In library") != std::string::npos
+				|| name.find("nyt:") != std::string::npos)
+				continue;
+			name[0] = (char)toupper((unsigned char)name[0]);
+			item.genres.push_back(name);
+		}
+	}
+
+	// Contents.
+	item.media.clear();
+	const json& contents = Member(edition, "table_of_contents");
+	if (contents.is_array() && !contents.empty()) {
+		Medium medium;
+		medium.format = "Contents";
+		for (const json& entry : contents) {
+			Track track;
+			track.title = Str(entry, "title");
+			if (track.title.empty())
+				track.title = Str(entry, "label");
+			track.position = Str(entry, "pagenum");
+			if (!track.title.empty())
+				medium.tracks.push_back(track);
+		}
+		if (!medium.tracks.empty())
+			item.media.push_back(medium);
+	}
+
+	// The cover: the edition's, the work's, or by ISBN.
+	auto coverId = [](const json& value) -> int64_t {
+		const json& covers = Member(value, "covers");
+		if (covers.is_array()) {
+			for (const json& cover : covers) {
+				if (cover.is_number() && cover.get<int64_t>() > 0)
+					return cover.get<int64_t>();
+			}
+		}
+		return 0;
+	};
+	int64_t cover = coverId(edition);
+	if (cover == 0)
+		cover = coverId(work);
+	if (cover > 0)
+		item.coverUrl = fEndpoints.openLibraryCovers + "/b/id/"
+			+ std::to_string(cover) + "-L.jpg";
+	else if (item.coverUrl.empty() && !item.barcode.empty())
+		item.coverUrl = fEndpoints.openLibraryCovers + "/b/isbn/" + item.barcode
+			+ "-L.jpg?default=false";
+
+	// Authors: the edition's, else the work's.
+	std::vector<std::string> authorKeys;
+	for (const json* source : { &Member(edition, "authors"), &Member(work, "authors") }) {
+		if (!source->is_array())
+			continue;
+		for (const json& entry : *source) {
+			std::string authorKey = Str(entry, "key");
+			if (authorKey.empty())
+				authorKey = Str(Member(entry, "author"), "key");
+			if (!authorKey.empty()
+				&& std::find(authorKeys.begin(), authorKeys.end(), authorKey)
+					== authorKeys.end())
+				authorKeys.push_back(authorKey);
+		}
+		if (!authorKeys.empty())
+			break;
+	}
+	item.creators.clear();
+	for (const std::string& authorKey : authorKeys) {
+		if (item.creators.size() >= 3 || (fCancelled != nullptr && *fCancelled))
+			break;
+		_AddAuthor(item, authorKey);
+	}
+	if (!item.creators.empty()) {
+		std::vector<std::string> names;
+		for (const Person& person : item.creators)
+			names.push_back(person.name);
+		item.creator = JoinNonEmpty(names, ", ");
+	}
+	return true;
+}
+
+
+void
+Catalog::_AddAuthor(MediaItem& item, const std::string& key)
+{
+	json author;
+	std::string error;
+	if (!_GetJson(fEndpoints.openLibrary + key + ".json", author, error)
+		|| !author.is_object())
+		return;
+	Person person;
+	person.name = Str(author, "name");
+	if (person.name.empty())
+		person.name = Str(author, "personal_name");
+	if (person.name.empty())
+		return;
+	person.id = "ol:" + key;
+	person.kind = "Author";
+	std::string born = NormalizeDate(Str(author, "birth_date")).substr(0, 4);
+	std::string died = NormalizeDate(Str(author, "death_date")).substr(0, 4);
+	if (!born.empty())
+		person.lifeSpan = died.empty() ? "born " + born
+			: born + " \u2013 " + died;
+	person.summary = OpenLibraryText(Member(author, "bio"));
+	if (!person.summary.empty())
+		person.summarySource = "Open Library";
+	person.pageUrl = "https://openlibrary.org" + key;
+	const json& photos = Member(author, "photos");
+	if (photos.is_array()) {
+		for (const json& photo : photos) {
+			if (photo.is_number() && photo.get<int64_t>() > 0) {
+				person.imageUrl = fEndpoints.openLibraryCovers + "/a/id/"
+					+ std::to_string(photo.get<int64_t>()) + "-L.jpg";
+				break;
+			}
+		}
+	}
+	// Wikipedia's summary reads better and has a picture more often.
+	std::string wikidata = Str(Member(author, "remote_ids"), "wikidata");
+	std::string summary, image, page;
+	if (!wikidata.empty() && _WikipediaFromWikidata(wikidata, summary, image,
+			page)) {
+		person.summary = summary;
+		person.summarySource = "Wikipedia";
+		person.pageUrl = page;
+		if (!image.empty())
+			person.imageUrl = image;
+	}
+	item.creators.push_back(person);
+}
+
+
+bool
+Catalog::_WikipediaFromWikidata(const std::string& qid, std::string& summary,
+	std::string& image, std::string& page)
+{
+	if (qid.empty() || qid[0] != 'Q')
+		return false;
+	std::string site = fLanguage + "wiki";
+	json document;
+	std::string error;
+	if (!_GetJson(fEndpoints.wikidata + "?action=wbgetentities&format=json"
+			"&props=sitelinks&ids=" + UrlEncode(qid) + "&sitefilter=" + site
+			+ (fLanguage != "en" ? "|enwiki" : ""), document, error))
+		return false;
+	const json& links = Member(Member(Member(document, "entities"), qid.c_str()),
+		"sitelinks");
+	std::string title = Str(Member(links, site.c_str()), "title");
+	std::string language = fLanguage;
+	if (title.empty()) {
+		title = Str(Member(links, "enwiki"), "title");
+		language = "en";
+	}
+	if (title.empty())
+		return false;
+	std::string saved = fLanguage;
+	fLanguage = language;
+	bool ok = _WikipediaSummary(title, summary, image, page);
+	fLanguage = saved;
+	return ok;
+}
+
+
+bool
+Catalog::_WikipediaSummary(const std::string& title, std::string& summary,
+	std::string& image, std::string& page)
+{
+	std::string path = title;
+	std::replace(path.begin(), path.end(), ' ', '_');
+	std::string base = Replace(fEndpoints.wikipedia, "%s", fLanguage);
+	json document;
+	std::string error;
+	if (!_GetJson(base + "/page/summary/" + UrlEncode(path), document, error)
+		|| !document.is_object())
+		return false;
+	if (Str(document, "type") == "disambiguation")
+		return false;
+	summary = Str(document, "extract");
+	if (summary.empty())
+		return false;
+	image = Str(Member(document, "originalimage"), "source");
+	const json& thumbnail = Member(document, "thumbnail");
+	// The original can be huge; a thumbnail of 300+ pixels is plenty.
+	if (!Str(thumbnail, "source").empty()
+		&& (image.empty() || Int(Member(document, "originalimage"), "width") > 1200))
+		image = Str(thumbnail, "source");
+	page = Str(Member(Member(document, "content_urls"), "desktop"), "page");
+	return true;
+}
+
+
+bool
+Catalog::Download(const std::string& url, const std::string& path,
+	std::string& error)
+{
+	if (url.empty())
+		return false;
+	HttpRequest request;
+	request.url = url;
+	request.followRedirects = true;
+	request.timeout = 60;
+	request.headers.push_back({ "Accept", "image/*" });
+	fRequests.push_back("GET " + url);
+	HttpResponse response = fHttp.Perform(request, fCancelled);
+	if (response.status == 0) {
+		error = response.error.empty() ? "no connection" : response.error;
+		return false;
+	}
+	if (!response.Ok() || response.body.size() < 64) {
+		error = "no picture (" + std::to_string(response.status) + ")";
+		return false;
+	}
+	std::string type = response.Header("content-type");
+	if (!type.empty() && type.compare(0, 6, "image/") != 0
+		&& type.find("octet-stream") == std::string::npos) {
+		error = "not a picture: " + type;
+		return false;
+	}
+	size_t slash = path.rfind('/');
+	if (slash != std::string::npos)
+		MakeDirectories(path.substr(0, slash));
+	return WriteFileAtomically(path, response.body, &error);
+}
+
+}	// namespace aircase

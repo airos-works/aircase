@@ -1,0 +1,17 @@
+name aircase
+version 1.0.0-2
+architecture x86_64
+summary "A catalogue of your records, CDs, tapes, MiniDiscs and books"
+description "airCase keeps a catalogue of your media: vinyl records, CDs, cassette tapes, MiniDiscs and books. Hold an item's barcode up to the camera until the picture is clear and airCase looks it up on MusicBrainz and Open Library, with its cover, track list and durations, and the artist or author from Wikipedia. Everything stands on wooden shelves you can filter by kind and sort by when it was added, when it came out or what it is; open an item to see its details on two pages, and keep your own notes, ratings and condition with it."
+packager "air/OS contributors"
+vendor "air/OS"
+copyrights { "2026 air/OS contributors" }
+licenses { "MIT" }
+provides {
+	aircase = 1.0.0
+	app:airCase = 1.0.0
+}
+requires {
+	haiku >= r1~beta5
+	lib:libcurl >= 4
+}
