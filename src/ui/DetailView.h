@@ -41,6 +41,10 @@ public:
 	void PlayedChanged(const MediaItem& item);
 	void ImageLoaded(const std::string& path, BBitmap* cover);
 	void SetTab(int32 tab);
+	// A phone shows one page at a time, the cover's first.
+	void SetPhone(bool phone);
+	void TouchChanged();
+	void TurnPage(int32 page);
 	void ScrollPages(float y);
 	// For tests: renders the animation at `progress` (0 closed, 1 open),
 	// opening or closing, into a PNG file.
@@ -61,6 +65,8 @@ private:
 	void _RenderPages();
 	void _ShowPages();
 	void _HidePages();
+	void _PlacePages();
+	void _DrawPageTurn(BView* target, float t);
 	void _Tick();
 	void _DrawFrame(BView* target, float t);
 	void _DrawBackdrop(BView* target, float dim);
@@ -94,6 +100,10 @@ private:
 	Offscreen fOffscreen;
 	rgb_color fLabelColor;
 	int32 fFrames;				// animation frames drawn (for tests)
+	bool fPhone;
+	int32 fPhonePage;			// 0 the cover's page, 1 the tabs
+	int32 fTurnFrom;			// a phone's page turning: -1 none
+	bigtime_t fTurnStart;
 };
 
 }	// namespace aircase

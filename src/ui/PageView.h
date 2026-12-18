@@ -53,6 +53,11 @@ public:
 	void ImageLoaded(const std::string& path);
 	void SetTab(int32 tab);
 	int32 Tab() const { return fTab; }
+	// On a phone one page shows at a time: a button in its corner (and a
+	// sideways swipe) turns to the other. An empty label: none.
+	void SetTurn(const std::string& label, int32 page);
+	// The touch sizes changed (skin::IsTouch()).
+	void TouchChanged();
 	void ScrollBy(float delta);
 	float ScrollPosition() const { return fScroll; }
 
@@ -106,6 +111,10 @@ private:
 	float fContentHeight;
 	std::vector<HitArea> fHits;
 	bool fRecordHits;
+	std::string fTurnLabel;
+	int32 fTurnPage;
+	float fSwipeX;
+	float fSwipeY;
 
 	// Dragging to scroll.
 	bool fMouseDown;

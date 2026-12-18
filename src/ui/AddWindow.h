@@ -10,6 +10,7 @@
 #include <Window.h>
 
 #include <string>
+#include <memory>
 #include <vector>
 
 #include "core/Model.h"
@@ -23,11 +24,14 @@ class BTextControl;
 
 namespace aircase {
 
+namespace touch { class Presentation; }
+
 class App;
 
 class AddWindow : public BWindow {
 public:
 	AddWindow(App& app, BWindow* mainWindow, const char* code);
+	~AddWindow() override;
 
 	void MessageReceived(BMessage* message) override;
 	bool QuitRequested() override;
@@ -56,6 +60,7 @@ private:
 	std::vector<MediaItem> fCandidates;
 	int32 fToken;
 	bool fBusy;
+	std::unique_ptr<touch::Presentation> fTouch;
 };
 
 }	// namespace aircase

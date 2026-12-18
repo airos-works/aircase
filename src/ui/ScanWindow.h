@@ -31,6 +31,8 @@ class BPopUpMenu;
 
 namespace aircase {
 
+namespace touch { class Presentation; }
+
 class App;
 class CameraSource;
 class ScanView;
@@ -51,6 +53,7 @@ public:
 	BBitmap* Preview() const { return fPreview; }
 
 private:
+	std::unique_ptr<touch::Presentation> fTouch;
 	enum Mode {
 		kNoCamera,
 		kScanning,

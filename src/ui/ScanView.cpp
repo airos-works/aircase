@@ -16,6 +16,7 @@
 #include "Messages.h"
 #include "ScanWindow.h"
 #include "Skin.h"
+#include "Touch.h"
 
 namespace aircase {
 
@@ -114,7 +115,25 @@ BRect
 ScanView::PanelFrame() const
 {
 	BRect bounds = Bounds();
-	return BRect(bounds.left, bounds.bottom - S(170), bounds.right, bounds.bottom);
+	float height = std::max(S(170), 3 * ButtonHeight() + 2 * S(6) + S(34));
+	return BRect(bounds.left, bounds.bottom - height, bounds.right, bounds.bottom);
+}
+
+
+float
+ScanView::ButtonHeight() const
+{
+	return fTouch ? std::max(S(30), touch::Target()) : S(30);
+}
+
+
+void
+ScanView::SetTouch(bool touch)
+{
+	if (touch == fTouch)
+		return;
+	fTouch = touch;
+	Invalidate();
 }
 
 

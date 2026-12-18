@@ -9,3 +9,4 @@ resource app_version {
 resource file_types message {
 	"types" = "image"
 };
+resource(1, "Mobile Kit") #'MOBV' $"01";

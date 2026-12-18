@@ -5,6 +5,7 @@
 #include "DetailView.h"
 
 #include <BitmapStream.h>
+#include <Catalog.h>
 #include <File.h>
 #include <GradientLinear.h>
 #include <TranslatorFormats.h>
@@ -21,6 +22,10 @@
 #include "Messages.h"
 #include "PageView.h"
 #include "Skin.h"
+#include "Touch.h"
+
+#undef B_TRANSLATION_CONTEXT
+#define B_TRANSLATION_CONTEXT "DetailView"
 
 namespace aircase {
 
@@ -111,7 +116,11 @@ DetailView::DetailView(App& app, BRect frame, const MediaItem& item,
 	fProgress(0),
 	fLeft(nullptr),
 	fRight(nullptr),
-	fFrames(0)
+	fFrames(0),
+	fPhone(false),
+	fPhonePage(0),
+	fTurnFrom(-1),
+	fTurnStart(0)
 {
 	SetViewColor(B_TRANSPARENT_COLOR);
 	cover = _LargeCover(cover);
@@ -158,6 +167,17 @@ DetailView::_ComputeGeometry()
 	float peek = fItem.type == MediaType::Vinyl ? 0.42f
 		: fItem.type == MediaType::CD ? 0.34f
 		: fItem.type == MediaType::MiniDisc ? 0.26f : 0.0f;
+	if (fPhone) {
+		// One page, as large as the screen allows; no disc beside it.
+		BRect page = bounds.InsetByCopy(S(10), S(10));
+		page.left = floorf(page.left);
+		page.top = floorf(page.top);
+		page.right = floorf(page.right);
+		page.bottom = floorf(page.bottom);
+		fLeftPage = fRightPage = page;
+		fDiscRadius = 0;
+		return;
+	}
 	float availableWidth = bounds.Width() - S(48);
 	float availableHeight = bounds.Height() - S(36);
 	float width = std::min(availableWidth / (2 + peek), availableHeight / aspect);
@@ -234,12 +254,128 @@ DetailView::_ShowPages()
 {
 	if (fLeft->Parent() != nullptr)
 		return;
+	AddChild(fLeft);
+	AddChild(fRight);
+	_PlacePages();
+}
+
+
+void
+DetailView::_PlacePages()
+{
 	fLeft->MoveTo(fLeftPage.LeftTop());
 	fLeft->ResizeTo(fLeftPage.Width(), fLeftPage.Height());
 	fRight->MoveTo(fRightPage.LeftTop());
 	fRight->ResizeTo(fRightPage.Width(), fRightPage.Height());
-	AddChild(fLeft);
-	AddChild(fRight);
+	bool turning = fTurnFrom >= 0;
+	auto show = [](PageView* page, bool visible) {
+		if (visible && page->IsHidden(page))
+			page->Show();
+		else if (!visible && !page->IsHidden(page))
+			page->Hide();
+	};
+	show(fLeft, !turning && (!fPhone || fPhonePage == 0));
+	show(fRight, !turning && (!fPhone || fPhonePage == 1));
+	if (fPhone) {
+		BString forward(fItem.type == MediaType::Book ? B_TRANSLATE("Contents")
+			: B_TRANSLATE("Tracks"));
+		forward << " \xe2\x80\xba";
+		BString back("\xe2\x80\xb9 ");
+		back << B_TRANSLATE("Cover");
+		fLeft->SetTurn(forward.String(), 1);
+		fRight->SetTurn(back.String(), 0);
+	} else {
+		fLeft->SetTurn("", -1);
+		fRight->SetTurn("", -1);
+	}
+}
+
+
+void
+DetailView::SetPhone(bool phone)
+{
+	if (phone == fPhone)
+		return;
+	fPhone = phone;
+	fTurnFrom = -1;
+	_ComputeGeometry();
+	if (fLeft->Parent() != nullptr)
+		_PlacePages();
+	else {
+		// The pages' turn buttons, before their pictures are taken.
+		_PlacePages();
+		_RenderPages();
+	}
+	Invalidate();
+}
+
+
+void
+DetailView::TouchChanged()
+{
+	fLeft->TouchChanged();
+	fRight->TouchChanged();
+	if (fLeft->Parent() == nullptr)
+		_RenderPages();
+	Invalidate();
+}
+
+
+void
+DetailView::TurnPage(int32 page)
+{
+	page = std::clamp(page, (int32)0, (int32)1);
+	if (!fPhone || fState != kOpen || page == fPhonePage || fTurnFrom >= 0)
+		return;
+	if (touch::ReduceMotion()) {
+		fPhonePage = page;
+		_PlacePages();
+		Invalidate();
+		return;
+	}
+	// The pages as they are now, then a page sliding over the other.
+	_RenderPages();
+	fTurnFrom = fPhonePage;
+	fPhonePage = page;
+	fTurnStart = system_time();
+	_PlacePages();
+	BMessage tick(kMsgTick);
+	fTicker.reset(new BMessageRunner(BMessenger(this), &tick, 16000));
+	Invalidate();
+}
+
+
+void
+DetailView::_DrawPageTurn(BView* target, float t)
+{
+	// The new page comes in over the old from the side it lies on, as a
+	// leaf turned; the old one darkens a little beneath it.
+	_DrawBackdrop(target, 1);
+	BRect page = fRightPage;
+	skin::DrawSoftShadow(target, page, S(2), S(16), 160, BPoint(0, S(8)));
+	BBitmap* from = fTurnFrom == 0 ? fLeftBitmap : fRightBitmap;
+	BBitmap* to = fPhonePage == 0 ? fLeftBitmap : fRightBitmap;
+	if (from == nullptr || to == nullptr)
+		return;
+	float eased = 1 - (1 - t) * (1 - t) * (1 - t);
+	float direction = fPhonePage > fTurnFrom ? 1 : -1;
+	float width = page.Width() + 1;
+	BRect size(0, 0, page.IntegerWidth(), page.IntegerHeight());
+	target->SetDrawingMode(B_OP_COPY);
+	target->DrawBitmap(from, from->Bounds(), size.OffsetToCopy(page.LeftTop()));
+	target->SetDrawingMode(B_OP_ALPHA);
+	target->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_OVERLAY);
+	target->SetHighColor(make_color(0, 0, 0, (uint8)(70 * eased)));
+	target->FillRect(page);
+	float offset = roundf(direction * width * (1 - eased));
+	BRect incoming = size.OffsetToCopy(page.left + offset, page.top);
+	target->PushState();
+	target->ClipToRect(page);
+	skin::DrawSoftShadow(target, incoming, S(1), S(10), 120,
+		BPoint(-direction * S(4), 0));
+	target->SetDrawingMode(B_OP_COPY);
+	target->DrawBitmap(to, to->Bounds(), incoming);
+	target->PopState();
 }
 
 
@@ -279,6 +415,15 @@ DetailView::Close(BRect end)
 void
 DetailView::_Tick()
 {
+	if (fTurnFrom >= 0) {
+		if (system_time() - fTurnStart >= 280000) {
+			fTurnFrom = -1;
+			fTicker.reset();
+			_PlacePages();
+		}
+		Invalidate();
+		return;
+	}
 	float elapsed = (system_time() - fStartTime) / 1e6f;
 	float t = std::clamp(elapsed / fDuration, 0.0f, 1.0f);
 	if (fState == kOpening) {
@@ -458,8 +603,10 @@ DetailView::_DrawFrame(BView* target, float p)
 	skin::DrawSoftShadow(target, spread, S(2), S(16), 160, BPoint(0, S(8)));
 	_DrawDisc(target, open);
 	target->SetDrawingMode(B_OP_COPY);
-	if (fRightBitmap != nullptr)
-		target->DrawBitmap(fRightBitmap, fRightBitmap->Bounds(), BRect(
+	// A phone opens onto the cover's page, and closes from the one shown.
+	BBitmap* under = fPhone && fPhonePage == 0 ? fLeftBitmap : fRightBitmap;
+	if (under != nullptr)
+		target->DrawBitmap(under, under->Bounds(), BRect(
 			fRightPage.LeftTop(), fRightPage.LeftTop() + BPoint(
 				fRightPage.IntegerWidth(), fRightPage.IntegerHeight())));
 	_DrawTurningCover(target, angle);
@@ -469,6 +616,17 @@ DetailView::_DrawFrame(BView* target, float p)
 void
 DetailView::Draw(BRect updateRect)
 {
+	if (fState == kOpen && fTurnFrom >= 0) {
+		BRect bounds = Bounds();
+		BView* target = fOffscreen.Begin(bounds.IntegerWidth() + 1,
+			bounds.IntegerHeight() + 1);
+		float t = std::clamp((system_time() - fTurnStart) / 280000.0f, 0.0f, 1.0f);
+		_DrawPageTurn(target, t);
+		fOffscreen.Finish();
+		SetDrawingMode(B_OP_COPY);
+		skin::DrawDense(this, fOffscreen.Canvas(), fOffscreen.Area(), bounds, true);
+		return;
+	}
 	if (fState == kOpen) {
 		_DrawBackdrop(this, 1);
 		BRect spread(fLeftPage.left, fLeftPage.top, fRightPage.right,
@@ -526,12 +684,9 @@ void
 DetailView::FrameResized(float width, float height)
 {
 	_ComputeGeometry();
-	if (fState == kOpen) {
-		fLeft->MoveTo(fLeftPage.LeftTop());
-		fLeft->ResizeTo(fLeftPage.Width(), fLeftPage.Height());
-		fRight->MoveTo(fRightPage.LeftTop());
-		fRight->ResizeTo(fRightPage.Width(), fRightPage.Height());
-	} else
+	if (fState == kOpen)
+		_PlacePages();
+	else
 		_RenderPages();
 	// The shelves behind are stale at a new size: plain linen is fine.
 	Invalidate();
@@ -665,8 +820,11 @@ DetailView::MessageReceived(BMessage* message)
 			_Tick();
 			break;
 		case B_MOUSE_WHEEL_CHANGED:
-			if (fState == kOpen)
-				fRight->MessageReceived(message);
+			if (fState == kOpen && fTurnFrom < 0)
+				(fPhone && fPhonePage == 0 ? fLeft : fRight)->MessageReceived(message);
+			break;
+		case kMsgTurnPage:
+			TurnPage(message->GetInt32("page", 0));
 			break;
 		default:
 			BView::MessageReceived(message);

@@ -25,6 +25,7 @@ enum {
 	kMsgDiscogs			= 'dcgs',	// the Discogs account window
 	kMsgSetDiscogsToken	= 'dtok',	// "token": to the application and librarian
 	kMsgTick			= 'tick',	// animation frames
+	kMsgTurnPage		= 'turn',	// "page": int32 (a phone shows one page)
 
 	// Library notifications, sent to the windows by the application.
 	kMsgItemAdded		= 'iadd',	// "id"

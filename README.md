@@ -36,6 +36,16 @@ MiniDiscs and books, standing on wooden shelves.
     kept, when and where it was acquired, what you paid, tags and free
     notes.
 
+## On a tablet or phone
+
+Under MobileShell (air/OS Mobile, or the X12 with its keyboard detached)
+airCase fills the screen with the same leather and shelves, sized for
+fingers. Drag to scroll; the shell's Back gesture closes an open item.
+On a tablet an item opens to its two pages; on a phone (a narrow
+screen) it opens to the cover's page, and **Tracks ›** (or a swipe)
+turns to the tracks, details and notes. The scanner and the Find window
+take the whole screen too.
+
 ## Where the data comes from
 
 | What | Service |

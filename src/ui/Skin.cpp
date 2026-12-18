@@ -147,6 +147,31 @@ StrokeShape(BView* view, BShape* shape)
 }
 
 
+static bool sTouch = false;
+
+
+void
+SetTouch(bool touch)
+{
+	sTouch = touch;
+}
+
+
+bool
+IsTouch()
+{
+	return sTouch;
+}
+
+
+float
+TouchSize(float size)
+{
+	// TargetSize(): 3.75 times the plain font's size.
+	return sTouch ? std::max(size, ceilf(be_plain_font->Size() * 3.75f)) : size;
+}
+
+
 float
 Density()
 {

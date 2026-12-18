@@ -33,6 +33,12 @@ inline float S(float units) { return units * Scale(); }
 // enlarge pictures of the logical size.
 float Density();
 
+// Under MobileShell: controls drawn a finger high (TouchSize()).
+void SetTouch(bool touch);
+bool IsTouch();
+// `size` on the desktop, at least a finger (BMobileKit::TargetSize()) by touch.
+float TouchSize(float size);
+
 // Offscreen canvases scaled to Density() (see Offscreen). Their shapes need
 // help: app_server scales a BShape by the current state's own scale only,
 // not its parents', so inside PushState() a shape on such a canvas comes

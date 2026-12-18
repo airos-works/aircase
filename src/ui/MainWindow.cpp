@@ -19,6 +19,7 @@
 #include "DetailView.h"
 #include "ImageCache.h"
 #include "Messages.h"
+#include "Touch.h"
 #include "ShelfView.h"
 #include "Skin.h"
 #include "SkinControls.h"
@@ -43,8 +44,10 @@ const char* kFilterLabels[] = { "All", "Vinyl", "CDs", "Tapes", "MiniDiscs",
 
 HeaderBar::HeaderBar()
 	:
-	BView("header", B_WILL_DRAW | B_FRAME_EVENTS),
-	fOpenMode(false)
+	BView("header", B_WILL_DRAW | B_FRAME_EVENTS | B_FULL_UPDATE_ON_RESIZE),
+	fOpenMode(false),
+	fTouch(false),
+	fPhone(false)
 {
 	SetViewColor(B_TRANSPARENT_COLOR);
 
@@ -105,7 +108,23 @@ HeaderBar::HeaderBar()
 float
 HeaderBar::PreferredHeight() const
 {
+	if (fPhone)
+		return floorf(touch::Target() * 2 + S(24));
+	if (fTouch)
+		return floorf(touch::Target() + S(14));
 	return floorf(S(50));
+}
+
+
+void
+HeaderBar::SetTouch(bool touch, bool phone)
+{
+	if (fTouch == touch && fPhone == phone)
+		return;
+	fTouch = touch;
+	fPhone = phone;
+	_Layout();
+	Invalidate();
 }
 
 
@@ -176,6 +195,10 @@ HeaderBar::FrameResized(float width, float height)
 void
 HeaderBar::_Layout()
 {
+	if (fTouch) {
+		_LayoutTouch();
+		return;
+	}
 	BRect bounds = Bounds();
 	float height = S(30);
 	float top = floorf((bounds.Height() - height) / 2);
@@ -213,10 +236,10 @@ HeaderBar::_Layout()
 	if (showSearch) {
 		fSearch->MoveTo(right - searchWidth, top + S(2));
 		fSearch->ResizeTo(searchWidth, height - S(4));
-		if (fSearch->IsHidden())
+		if (fSearch->IsHidden(fSearch))
 			fSearch->Show();
 		right -= searchWidth + gap * 2;
-	} else if (!fSearch->IsHidden())
+	} else if (!fSearch->IsHidden(fSearch))
 		fSearch->Hide();
 	fDirectionButton->MoveTo(right - S(32), top);
 	fDirectionButton->ResizeTo(S(32), height);
@@ -232,6 +255,77 @@ HeaderBar::_Layout()
 		std::min(bounds.Width() / 2, right - width / 2));
 	fFilter->MoveTo(floorf(center - width / 2), top);
 	fFilter->ResizeTo(std::max(S(60), width), height);
+}
+
+
+void
+HeaderBar::_LayoutTouch()
+{
+	// Every button at least a finger wide and high. A phone has two rows:
+	// the commands and the search, then the kinds and the order.
+	BRect bounds = Bounds();
+	float target = touch::Target();
+	float gap = S(8);
+	float margin = S(10);
+	float rowTop = floorf(S(7));
+	auto place = [&](BView* view, float x, float y, float width) {
+		view->MoveTo(x, y);
+		view->ResizeTo(width, target);
+	};
+	auto preferred = [&](BView* view) {
+		float w;
+		view->GetPreferredSize(&w, nullptr);
+		return std::max(target, w + S(12));
+	};
+	float x = margin;
+	BView* first = fOpenMode ? (BView*)fBackButton : (BView*)fMenuButton;
+	float firstWidth = fOpenMode ? preferred(fBackButton) : target;
+	place(first, x, rowTop, firstWidth);
+	x += firstWidth + gap;
+	float scanWidth = preferred(fScanButton);
+	place(fScanButton, x, rowTop, scanWidth);
+	x += scanWidth + gap;
+	place(fAddButton, x, rowTop, target);
+	x += target + gap;
+	float right = bounds.right - margin;
+	float sortWidth = std::max(target * 2, std::min(preferred(fSortButton),
+		target * (fPhone ? 3.2f : 4.5f)));
+
+	if (fPhone) {
+		// Row one: the search fills what is left.
+		fSearch->MoveTo(x + gap, rowTop + S(3));
+		fSearch->ResizeTo(std::max(target, right - x - gap), target - S(6));
+		if (fSearch->IsHidden(fSearch))
+			fSearch->Show();
+		// Row two: the kinds, then the order.
+		float y = rowTop + target + S(10);
+		place(fDirectionButton, right - target, y, target);
+		place(fSortButton, right - target - 1 - sortWidth, y, sortWidth);
+		float filterRight = right - target - 1 - sortWidth - gap;
+		place(fFilter, margin, y, std::max(target, filterRight - margin));
+		return;
+	}
+
+	place(fDirectionButton, right - target, rowTop, target);
+	right -= target + 1;
+	place(fSortButton, right - sortWidth, rowTop, sortWidth);
+	right -= sortWidth + gap * 2;
+	float filterWidth;
+	fFilter->GetPreferredSize(&filterWidth, nullptr);
+	filterWidth = std::max(filterWidth, target * kMediaTypeCount);
+	float searchWidth = std::min(S(220), right - x - filterWidth - gap * 2);
+	if (searchWidth >= target * 2.5f) {
+		fSearch->MoveTo(right - searchWidth, rowTop + S(3));
+		fSearch->ResizeTo(searchWidth, target - S(6));
+		if (fSearch->IsHidden(fSearch))
+			fSearch->Show();
+		right -= searchWidth + gap * 2;
+	} else if (!fSearch->IsHidden(fSearch))
+		fSearch->Hide();
+	float width = std::min(filterWidth, right - x);
+	float center = std::max(x + width / 2,
+		std::min(bounds.Width() / 2, right - width / 2));
+	place(fFilter, floorf(center - width / 2), rowTop, std::max(target, width));
 }
 
 
@@ -285,7 +379,8 @@ MainWindow::MainWindow(App& app)
 	BWindow(BRect(80, 60, 1180, 820), "airCase", B_DOCUMENT_WINDOW,
 		B_ASYNCHRONOUS_CONTROLS),
 	fApp(app),
-	fDetail(nullptr)
+	fDetail(nullptr),
+	fPhone(false)
 {
 	SetSizeLimits(S(480), 100000, S(360), 100000);
 	json settings = app.Settings();
@@ -337,6 +432,36 @@ MainWindow::MainWindow(App& app)
 	}
 	_Requery();
 	fShelf->MakeFocus(true);
+
+	// Under MobileShell: the same window, fitted to the screen. The shell's
+	// Back gesture closes an open item; on the shelves it leaves the app.
+	fTouch.reset(new touch::Presentation(this,
+		[this](bool mobile, bool phone) { _SetTouch(mobile, phone); },
+		[this]() {
+			if (fDetail == nullptr)
+				return false;
+			PostMessage(kMsgCloseItem);
+			return true;
+		}));
+}
+
+
+MainWindow::~MainWindow()
+{
+}
+
+
+void
+MainWindow::_SetTouch(bool mobile, bool phone)
+{
+	fPhone = phone;
+	skin::SetTouch(mobile);
+	fHeader->SetTouch(mobile, phone);
+	if (fDetail != nullptr) {
+		fDetail->SetPhone(phone);
+		fDetail->TouchChanged();
+	}
+	_Layout();
 }
 
 
@@ -360,6 +485,8 @@ void
 MainWindow::FrameResized(float width, float height)
 {
 	BWindow::FrameResized(width, height);
+	if (fTouch != nullptr)
+		fTouch->FrameResized();
 	_Layout();
 }
 
@@ -367,7 +494,8 @@ MainWindow::FrameResized(float width, float height)
 void
 MainWindow::StoreSettings()
 {
-	BRect frame = Frame();
+	// While the shell has the window, its desktop frame.
+	BRect frame = fTouch != nullptr ? fTouch->DesktopFrame() : Frame();
 	fApp.SetSetting("frame", { frame.left, frame.top, frame.right, frame.bottom });
 	fApp.SetSetting("filter", fOptions.type);
 	fApp.SetSetting("sort", (int)fOptions.sort);
@@ -433,6 +561,7 @@ MainWindow::_OpenItem(const std::string& id)
 	BBitmap* snapshot = fShelf->Snapshot(id);
 	fDetail = new DetailView(fApp, fShelf->Frame(), item, fShelf->CoverFor(item),
 		snapshot, start);
+	fDetail->SetPhone(fPhone);
 	fOpenId = id;
 	fShelf->Hide();
 	ChildAt(0)->AddChild(fDetail);
@@ -495,6 +624,8 @@ MainWindow::_ConfirmRemove(const std::string& id)
 void
 MainWindow::MessageReceived(BMessage* message)
 {
+	if (fTouch != nullptr && fTouch->Handle(message))
+		return;
 	if (message->WasDropped() && message->HasRef("refs")) {
 		// A picture dropped on the window: scan it.
 		BMessage refs(*message);

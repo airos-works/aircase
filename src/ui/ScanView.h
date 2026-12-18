@@ -42,6 +42,9 @@ public:
 	BRect PanelFrame() const;
 	BRect CardFrame() const;
 	BRect ButtonColumn() const;
+	// Under MobileShell: buttons a finger high, so a taller panel.
+	void SetTouch(bool touch);
+	float ButtonHeight() const;
 
 	void AttachedToWindow() override;
 	void Draw(BRect updateRect) override;
@@ -50,6 +53,7 @@ public:
 	void MessageReceived(BMessage* message) override;
 
 private:
+	bool fTouch = false;
 	void _DrawViewfinder(BView* target, BRect frame);
 	void _DrawGauge(BRect frame);
 	void _DrawCard(BRect frame);

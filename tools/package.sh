@@ -90,12 +90,12 @@ rm -f "$OUT"/aircase-[0-9]*-"$ARCH".hpkg
 "$TOOLS/package/package" create -q -C "$STAGE" "$package"
 "$TOOLS/package/package" list -i "$package" | grep -q "architecture: $ARCH" \
 	|| { echo "$package is not $ARCH" >&2; exit 1; }
-# Only the applications (BEOS:*) and the MIME database (META:*) may carry
-# attributes.
+# Only the applications (BEOS:*, and "Mobile Kit", which resattr copies from
+# the MOBV resource) and the MIME database (META:*) may carry attributes.
 "$TOOLS/package/package" list -a "$package" | awk -v file="$package" '
 	/^[ \t]*</ {
 		attr = $0; sub(/^[ \t]*</, "", attr); sub(/[ \t].*/, "", attr)
-		ok = (path ~ /^apps\// && attr ~ /^BEOS:/) \
+		ok = (path ~ /^apps\// && (attr ~ /^BEOS:/ || attr == "Mobile")) \
 			|| (path ~ /^data\/mime_db\// && attr ~ /^META:/)
 		if (!ok) { print "unexpected attribute " attr " on " path " in " file > "/dev/stderr"; bad = 1 }
 		next

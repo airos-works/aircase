@@ -29,6 +29,7 @@
 #include "ImageCache.h"
 #include "Messages.h"
 #include "Skin.h"
+#include "Touch.h"
 #include "core/Barcode.h"
 
 #undef B_TRANSLATION_CONTEXT
@@ -224,6 +225,9 @@ PageView::PageView(App& app, PageSide side, const MediaItem& item,
 	fScroll(0),
 	fContentHeight(0),
 	fRecordHits(false),
+	fTurnPage(-1),
+	fSwipeX(0),
+	fSwipeY(0),
 	fMouseDown(false),
 	fDragging(false),
 	fDownScroll(0),
@@ -321,8 +325,11 @@ PageView::_ContentFrame(BRect bounds) const
 	float margin = std::max(S(18), floorf(bounds.Width() * 0.07f));
 	frame.left += margin + (fSide == PageSide::Right ? S(6) : 0);
 	frame.right -= margin + (fSide == PageSide::Left ? S(6) : 0);
-	frame.top += fSide == PageSide::Right ? S(52) : S(16);
+	frame.top += fSide == PageSide::Right ? BandHeight() + S(12) : S(16);
 	frame.bottom -= S(14);
+	// The turn button sits below the text.
+	if (!fTurnLabel.empty())
+		frame.bottom -= touch::Target() + S(10);
 	return frame;
 }
 
@@ -367,7 +374,7 @@ PageView::DrawPaperSurface(BView* target, BRect bounds, PageSide side,
 float
 PageView::BandHeight()
 {
-	return S(40);
+	return skin::TouchSize(S(32)) + S(8);
 }
 
 
@@ -434,6 +441,29 @@ PageView::DrawContent(BView* target, BRect bounds)
 
 	if (fSide == PageSide::Right)
 		_DrawTabs(target, bounds);
+
+	if (!fTurnLabel.empty()) {
+		// In the page's outer corner: forward on the left page, back on the
+		// right one.
+		float height = touch::Target();
+		BFont font(be_bold_font);
+		font.SetSize(be_plain_font->Size() * 0.95f);
+		float width = std::max(height * 1.6f,
+			font.StringWidth(fTurnLabel.c_str()) + S(34));
+		float y = bounds.bottom - S(12) - height;
+		float x = fSide == PageSide::Left ? bounds.right - S(14) - width
+			: bounds.left + S(14);
+		BRect button(floorf(x), floorf(y), floorf(x + width), floorf(y + height));
+		skin::DrawLeatherButton(target, button, fTurnLabel.c_str(), false, false);
+		if (fRecordHits) {
+			int32 page = fTurnPage;
+			fHits.push_back({ button, [this, page]() {
+				BMessage turn(kMsgTurnPage);
+				turn.AddInt32("page", page);
+				Window()->PostMessage(&turn, Parent());
+			} });
+		}
+	}
 
 	// A small scroll hint when there is more below.
 	if (fContentHeight > frame.Height() + S(20)) {
@@ -685,14 +715,15 @@ PageView::_DrawPlayed(BView* target, BRect frame, float y)
 		: B_TRANSLATE("Mark as listened");
 	BFont buttonFont(be_bold_font);
 	buttonFont.SetSize(be_plain_font->Size() * 0.95f);
-	float buttonWidth = std::min(frame.Width(),
-		buttonFont.StringWidth(label) + S(32));
-	float buttonHeight = S(26);
+	float buttonWidth = std::min(frame.Width(), std::max(skin::TouchSize(0) * 2,
+		buttonFont.StringWidth(label) + S(32)));
+	float buttonHeight = skin::TouchSize(S(26));
 	bool canUndo = last != 0 && now - last < 600;
 	BFont link(be_plain_font);
 	link.SetSize(Base() * 0.85f);
 	const char* undo = B_TRANSLATE("Undo");
-	float undoWidth = canUndo ? link.StringWidth(undo) + S(14) : 0;
+	float undoWidth = canUndo ? std::max(skin::TouchSize(0),
+		link.StringWidth(undo) + S(14)) : 0;
 	float left = floorf(centerX - (buttonWidth + undoWidth) / 2);
 	BRect button(left, y + S(6), left + buttonWidth, y + S(6) + buttonHeight);
 	skin::DrawLeatherButton(target, button, label, false, false);
@@ -723,6 +754,26 @@ PageView::_DrawPlayed(BView* target, BRect frame, float y)
 		}
 	}
 	return button.bottom + S(12);
+}
+
+
+void
+PageView::TouchChanged()
+{
+	_LayoutControls();
+	Invalidate();
+}
+
+
+void
+PageView::SetTurn(const std::string& label, int32 page)
+{
+	if (label == fTurnLabel && page == fTurnPage)
+		return;
+	fTurnLabel = label;
+	fTurnPage = page;
+	_LayoutControls();
+	Invalidate();
 }
 
 
@@ -1012,7 +1063,7 @@ PageView::_DrawDetails(BView* target, BRect frame, float y)
 		y += LineHeight(link) + S(6);
 	}
 
-	float buttonHeight = S(28);
+	float buttonHeight = skin::TouchSize(S(28));
 	std::string id = fItem.id;
 	BRect refresh(frame.left, y + S(6), frame.left + std::min(frame.Width() * 0.48f,
 		S(170)), y + S(6) + buttonHeight);
@@ -1053,7 +1104,8 @@ PageView::_DrawNotes(BView* target, BRect frame, float y)
 	label.SetSize(Base() * 0.78f);
 	font_height lm = Metrics(label);
 	float labelWidth = std::min(frame.Width() * 0.32f, S(110));
-	float rowHeight = std::max(S(30), LineHeight(*be_plain_font) + S(12));
+	float rowHeight = std::max(skin::TouchSize(S(30)),
+		LineHeight(*be_plain_font) + S(12));
 	y += S(10);
 
 	auto rowLabel = [&](const char* name) {
@@ -1068,15 +1120,18 @@ PageView::_DrawNotes(BView* target, BRect frame, float y)
 	// Rating and favourite, drawn and clicked here.
 	rowLabel(B_TRANSLATE("Rating"));
 	float starSize = S(8);
+	// A finger apart under MobileShell.
+	float starStep = std::max(starSize * 2.7f, skin::TouchSize(0) * 0.8f);
 	float x = frame.left + labelWidth + starSize;
 	std::string id = fItem.id;
-	for (int i = 1; i <= 5; i++, x += starSize * 2.7f) {
+	for (int i = 1; i <= 5; i++, x += starStep) {
 		BPoint center(x, y + rowHeight / 2);
 		DrawStar(target, center, starSize, i <= fItem.user.rating);
 		if (fRecordHits) {
 			int rating = i == fItem.user.rating ? 0 : i;	// again: clear
-			fHits.push_back({ BRect(center.x - starSize * 1.3f, center.y - starSize * 1.3f,
-				center.x + starSize * 1.3f, center.y + starSize * 1.3f),
+			float reach = std::max(starSize * 1.3f, starStep / 2);
+			fHits.push_back({ BRect(center.x - reach, center.y - reach,
+				center.x + reach, center.y + reach),
 				[this, rating]() {
 					fItem.user.rating = rating;
 					_EditField("rating", std::to_string(rating));
@@ -1196,7 +1251,8 @@ PageView::_DrawTabs(BView* target, BRect bounds)
 	};
 
 	for (int32 i = 0; i < kTabCount; i++) {
-		float width = font.StringWidth(labels[i]) + S(28);
+		float width = std::max(skin::TouchSize(0) * 1.6f,
+			font.StringWidth(labels[i]) + S(28));
 		BRect tab(x, top, x + width, bandBottom);
 		bool selected = i == fTab;
 		target->PushState();
@@ -1573,6 +1629,33 @@ PageView::MessageReceived(BMessage* message)
 	switch (message->what) {
 		case B_MOUSE_WHEEL_CHANGED:
 		{
+			float dx, dy;
+			bool ended;
+			if (touch::PixelScroll(message, dx, dy, ended)) {
+				// A finger: up and down scrolls; across turns the page on a
+				// phone.
+				if (touch::IsMomentum(message)) {
+					ScrollBy(dy);
+					break;
+				}
+				fSwipeX += dx;
+				fSwipeY += dy;
+				if (fabsf(fSwipeX) < fabsf(fSwipeY) * 1.5f || fTurnLabel.empty())
+					ScrollBy(dy);
+				if (ended) {
+					bool forward = fSide == PageSide::Left;
+					// A finger moving left scrolls right: forward.
+					if (!fTurnLabel.empty() && fabsf(fSwipeX) > S(60)
+						&& fabsf(fSwipeX) > fabsf(fSwipeY) * 1.5f
+						&& (fSwipeX > 0) == forward) {
+						BMessage turn(kMsgTurnPage);
+						turn.AddInt32("page", fTurnPage);
+						Window()->PostMessage(&turn, Parent());
+					}
+					fSwipeX = fSwipeY = 0;
+				}
+				break;
+			}
 			float delta = 0;
 			if (message->FindFloat("be:wheel_delta_y", &delta) == B_OK)
 				ScrollBy(delta * S(50));

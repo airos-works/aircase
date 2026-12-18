@@ -33,6 +33,7 @@
 #include "Messages.h"
 #include "ScanView.h"
 #include "Skin.h"
+#include "Touch.h"
 #include "SkinControls.h"
 #include "capture/CameraMessages.h"
 #include "capture/CameraSource.h"
@@ -293,6 +294,17 @@ ScanWindow::ScanWindow(App& app, BWindow* mainWindow)
 	resume_thread(sDecoder.thread);
 	_StartCamera();
 	_StartAnalyzer();
+
+	// Under MobileShell the scanner fills the screen; Back closes it.
+	fTouch.reset(new touch::Presentation(this,
+		[this](bool mobile, bool) {
+			fView->SetTouch(mobile);
+			_Layout();
+		},
+		[this]() {
+			PostMessage(B_QUIT_REQUESTED);
+			return true;
+		}));
 }
 
 
@@ -327,6 +339,8 @@ void
 ScanWindow::FrameResized(float width, float height)
 {
 	BWindow::FrameResized(width, height);
+	if (fTouch != nullptr)
+		fTouch->FrameResized();
 	_Layout();
 }
 
@@ -335,7 +349,7 @@ void
 ScanWindow::_Layout()
 {
 	BRect column = fView->ButtonColumn();
-	float height = S(30);
+	float height = fView->ButtonHeight();
 	float gap = std::max(S(6), (column.Height() - 3 * height) / 2);
 	SkinButton* rows[3][2] = {
 		{ fOpenButton, fEditionButton },
@@ -359,10 +373,12 @@ ScanWindow::_SetMode(Mode mode)
 	bool added = result && !fItemId.empty();
 	// Scanning: open, find, done. A result: other edition, take it out,
 	// open it - and scanning goes on behind for the next item.
+	// IsHidden(view): the view's own state (plain IsHidden() is also true
+	// while the window has not been shown yet).
 	auto show = [](BView* view, bool shown) {
-		if (shown && view->IsHidden())
+		if (shown && view->IsHidden(view))
 			view->Show();
-		else if (!shown && !view->IsHidden())
+		else if (!shown && !view->IsHidden(view))
 			view->Hide();
 	};
 	show(fOpenButton, !result);
@@ -834,6 +850,8 @@ ScanWindow::_ScanFile(const char* path)
 void
 ScanWindow::MessageReceived(BMessage* message)
 {
+	if (fTouch != nullptr && fTouch->Handle(message))
+		return;
 	switch (message->what) {
 		case kMsgCameraStarted:
 			fView->SetMessage(nullptr);

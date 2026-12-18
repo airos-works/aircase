@@ -20,6 +20,7 @@
 #include "App.h"
 #include "Librarian.h"
 #include "Messages.h"
+#include "Touch.h"
 #include "Skin.h"
 #include "core/Barcode.h"
 #include "core/Library.h"
@@ -193,10 +194,47 @@ AddWindow::AddWindow(App& app, BWindow* mainWindow, const char* code)
 		CenterOnScreen();
 	fTitle->MakeFocus(true);
 	_UpdateButtons();
+
+	// The shell's keyboard: words for names, digits for a code; Search on
+	// the last field.
+	BMobileKit::KeyboardTraits words;
+	words.capitalize = BMobileKit::B_CAPITALIZE_WORDS;
+	words.returnKey = BMobileKit::B_RETURN_NEXT;
+	BMobileKit::SetKeyboardTraits(fTitle->TextView(), words);
+	BMobileKit::SetKeyboardTraits(fCreator->TextView(), words);
+	BMobileKit::KeyboardTraits digits;
+	digits.type = BMobileKit::B_KEYBOARD_NUMBERS;
+	digits.returnKey = BMobileKit::B_RETURN_SEARCH;
+	digits.autocorrect = false;
+	BMobileKit::SetKeyboardTraits(fCode->TextView(), digits);
+
+	// Under MobileShell it fills the screen, with buttons a finger high;
+	// Back closes it.
+	fTouch.reset(new touch::Presentation(this,
+		[this](bool mobile, bool) {
+			for (BView* view : { (BView*)fSearchButton, (BView*)fAddButton,
+					(BView*)fHandButton, (BView*)fTypeField }) {
+				if (mobile)
+					BMobileKit::TouchTarget(view);
+				else {
+					view->SetExplicitMinSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET));
+					view->SetExplicitMaxSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET));
+				}
+			}
+		},
+		[this]() {
+			PostMessage(B_QUIT_REQUESTED);
+			return true;
+		}));
 	if (code != nullptr && code[0] != '\0') {
 		fStatus->SetText(B_TRANSLATE("Nothing is known about that barcode: try "
 			"its title."));
 	}
+}
+
+
+AddWindow::~AddWindow()
+{
 }
 
 
@@ -363,6 +401,8 @@ AddWindow::_ItemReady(BMessage* message)
 void
 AddWindow::MessageReceived(BMessage* message)
 {
+	if (fTouch != nullptr && fTouch->Handle(message))
+		return;
 	switch (message->what) {
 		case kMsgSearch:
 			_Search();

@@ -21,6 +21,7 @@
 #include "ImageCache.h"
 #include "Messages.h"
 #include "Skin.h"
+#include "Touch.h"
 
 #undef B_TRANSLATION_CONTEXT
 #define B_TRANSLATION_CONTEXT "Shelf"
@@ -788,6 +789,17 @@ ShelfView::MessageReceived(BMessage* message)
 	switch (message->what) {
 		case B_MOUSE_WHEEL_CHANGED:
 		{
+			// A finger on a touch screen: the shelves follow it, and the
+			// shell carries the fling on.
+			float dx, dy;
+			bool ended;
+			if (touch::PixelScroll(message, dx, dy, ended)) {
+				_StopMomentum();
+				fPressed = -1;
+				SetScrollPosition(fScroll + dy);
+				_ShowScrollIndicator();
+				break;
+			}
 			float delta = 0;
 			if (message->FindFloat("be:wheel_delta_y", &delta) == B_OK) {
 				_StopMomentum();

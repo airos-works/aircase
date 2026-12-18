@@ -11,6 +11,7 @@
 #include <cmath>
 
 #include "Skin.h"
+#include "Touch.h"
 
 namespace aircase {
 
@@ -22,7 +23,7 @@ using skin::S;
 
 SkinButton::SkinButton(const char* name, const char* label, BMessage* message)
 	:
-	BControl(name, label, message, B_WILL_DRAW | B_NAVIGABLE),
+	BControl(name, label, message, B_WILL_DRAW | B_NAVIGABLE | B_FULL_UPDATE_ON_RESIZE),
 	fPressed(false),
 	fTracking(false),
 	fMenu(nullptr)
@@ -221,7 +222,7 @@ SkinButton::KeyDown(const char* bytes, int32 count)
 
 SkinSegmented::SkinSegmented(const char* name, BMessage* message)
 	:
-	BControl(name, nullptr, message, B_WILL_DRAW | B_NAVIGABLE)
+	BControl(name, nullptr, message, B_WILL_DRAW | B_NAVIGABLE | B_FULL_UPDATE_ON_RESIZE)
 {
 	SetViewColor(B_TRANSPARENT_COLOR);
 }
@@ -427,12 +428,18 @@ private:
 
 SearchField::SearchField(const char* name, BMessage* message)
 	:
-	BView(name, B_WILL_DRAW | B_FRAME_EVENTS),
+	BView(name, B_WILL_DRAW | B_FRAME_EVENTS | B_FULL_UPDATE_ON_RESIZE),
 	fField(new Field(this)),
 	fMessage(message)
 {
 	SetViewColor(B_TRANSPARENT_COLOR);
 	AddChild(fField);
+	// The shell's keyboard: no capitals, a Search key.
+	BMobileKit::KeyboardTraits traits;
+	traits.returnKey = BMobileKit::B_RETURN_SEARCH;
+	traits.capitalize = BMobileKit::B_CAPITALIZE_NONE;
+	traits.autocorrect = false;
+	BMobileKit::SetKeyboardTraits(fField, traits);
 }
 
 

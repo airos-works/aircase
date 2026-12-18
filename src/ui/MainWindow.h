@@ -6,6 +6,7 @@
 
 #include <Window.h>
 
+#include <memory>
 #include <string>
 
 #include "Skin.h"
@@ -14,6 +15,8 @@
 class BPopUpMenu;
 
 namespace aircase {
+
+namespace touch { class Presentation; }
 
 class App;
 class DetailView;
@@ -33,6 +36,8 @@ public:
 	void AttachedToWindow() override;
 
 	void SetOpenMode(bool open);
+	// Under MobileShell: buttons a finger high, and on a phone two rows.
+	void SetTouch(bool touch, bool phone);
 	void UpdateSort(SortKey key, bool descending, int type);
 	void UpdateCounts(const int counts[], int total);
 
@@ -42,6 +47,7 @@ public:
 
 private:
 	void _Layout();
+	void _LayoutTouch();
 
 	SkinButton* fMenuButton;
 	SkinButton* fScanButton;
@@ -54,12 +60,15 @@ private:
 	BPopUpMenu* fAppMenu;
 	BPopUpMenu* fSortMenu;
 	bool fOpenMode;
+	bool fTouch;
+	bool fPhone;
 };
 
 
 class MainWindow : public BWindow {
 public:
 	explicit MainWindow(App& app);
+	~MainWindow() override;
 
 	void MessageReceived(BMessage* message) override;
 	bool QuitRequested() override;
@@ -70,6 +79,7 @@ public:
 
 private:
 	void _Requery();
+	void _SetTouch(bool mobile, bool phone);
 	void _Layout();
 	void _OpenItem(const std::string& id);
 	void _CloseItem();
@@ -85,6 +95,8 @@ private:
 	ViewOptions fOptions;
 	std::string fOpenId;
 	std::string fFlashId;		// an item just added: scroll to it
+	std::unique_ptr<touch::Presentation> fTouch;
+	bool fPhone;
 };
 
 }	// namespace aircase
