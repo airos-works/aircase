@@ -5,6 +5,7 @@
 #include "Lookup.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -546,6 +547,19 @@ Catalog::_FindBook(const std::string& isbn, std::vector<Candidate>& found,
 }
 
 
+// Lower case letters and digits only: titles compared loosely.
+static std::string
+Folded(const std::string& text)
+{
+	std::string folded;
+	for (unsigned char c : text) {
+		if (isalnum(c))
+			folded += (char)tolower(c);
+	}
+	return folded;
+}
+
+
 bool
 Catalog::Search(const std::string& title, const std::string& creator, int type,
 	std::vector<Candidate>& found, std::string& error)
@@ -559,10 +573,9 @@ Catalog::Search(const std::string& title, const std::string& creator, int type,
 		std::string url = fEndpoints.openLibrary + "/search.json?limit=12"
 			"&fields=key,title,subtitle,author_name,author_key,first_publish_year,"
 			"isbn,cover_i,edition_key,publisher,number_of_pages_median";
-		if (!cleanTitle.empty())
-			url += "&title=" + UrlEncode(cleanTitle);
-		if (!cleanCreator.empty())
-			url += "&author=" + UrlEncode(cleanCreator);
+		// The general query ranks well-known books first; a title query
+		// misses those catalogued under another title ("1984").
+		url += "&q=" + UrlEncode(Trim(cleanTitle + " " + cleanCreator));
 		json document;
 		if (!_GetJson(url, document, error))
 			return false;
@@ -602,7 +615,18 @@ Catalog::Search(const std::string& title, const std::string& creator, int type,
 					item.label = publishers[0].get<std::string>();
 				candidate.summary = JoinNonEmpty({ "Book",
 					year > 0 ? std::to_string(year) : "", item.label }, " \u00b7 ");
-				candidate.score = 90 - (int)found.size();
+				// Open Library ranks omnibus volumes high: prefer the book
+				// with the title asked for, then books not bound with others.
+				candidate.score = 70 - (int)found.size();
+				std::string wanted = Folded(cleanTitle), got = Folded(Str(doc, "title"));
+				if (!wanted.empty() && got == wanted)
+					candidate.score += 10;
+				const std::string plain = Str(doc, "title");
+				if (plain.find(" / ") != std::string::npos
+					|| plain.find(" & ") != std::string::npos
+					|| plain.find("; ") != std::string::npos
+					|| plain.find("collection") != std::string::npos)
+					candidate.score -= 15;
 				found.push_back(candidate);
 			}
 		}
