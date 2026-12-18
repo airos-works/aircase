@@ -88,6 +88,9 @@ private:
 	void _StopMomentum();
 	void _Tick();
 	void _ShowScrollIndicator();
+	// Items whose details are still coming show a moving bar.
+	void _UpdatePendingTicker();
+	BRect _PendingBar(BRect itemFrame) const;
 
 	App& fApp;
 	std::vector<MediaItem> fItems;
@@ -113,6 +116,7 @@ private:
 	std::unique_ptr<BMessageRunner> fTicker;
 	bigtime_t fLastTick;
 	bigtime_t fIndicatorUntil;
+	std::unique_ptr<BMessageRunner> fPendingTicker;
 };
 
 }	// namespace aircase

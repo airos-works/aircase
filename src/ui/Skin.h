@@ -111,6 +111,11 @@ void DrawLeatherButton(BView* view, BRect frame, const char* label,
 	bool pressed, bool toggled, bool enabled = true, bool first = true,
 	bool last = true);
 
+// An indeterminate progress bar: a rounded, glossy track with cream and
+// caramel stripes; `phase` (0..1) moves the stripes along by one period.
+// For on-screen views (it constrains the clipping region).
+void DrawBarberPole(BView* view, BRect bar, float phase);
+
 // A stand-in cover when there is no picture: colour from the title, title
 // and creator in big letters. Size is the bitmap's.
 BBitmap* MakePlaceholderCover(const char* title, const char* creator,

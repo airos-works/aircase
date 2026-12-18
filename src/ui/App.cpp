@@ -47,6 +47,7 @@ App::App()
 	:
 	BApplication(kAppSignature),
 	fLibrarian(nullptr),
+	fFetcher(nullptr),
 	fMainWindow(nullptr),
 	fQuitting(false)
 {
@@ -64,9 +65,17 @@ App::App()
 	_LoadSettings();
 	fLibrarian = new Librarian(*fLibrary);
 	fLibrarian->Run();
+	fFetcher = new Librarian(*fLibrary);
+	fFetcher->Run();
 	BMessage token(kMsgSetDiscogsToken);
 	token.AddString("token", DiscogsToken().c_str());
 	BMessenger(fLibrarian).SendMessage(&token);
+	BMessenger(fFetcher).SendMessage(&token);
+	// Items added while their details were still coming.
+	for (const MediaItem& item : fLibrary->Items()) {
+		if (item.pending)
+			_FetchDetails(item);
+	}
 }
 
 
@@ -74,6 +83,8 @@ App::~App()
 {
 	if (fLibrarian != nullptr && fLibrarian->Lock())
 		fLibrarian->Quit();
+	if (fFetcher != nullptr && fFetcher->Lock())
+		fFetcher->Quit();
 }
 
 
@@ -125,6 +136,8 @@ App::QuitRequested()
 {
 	if (fLibrarian != nullptr)
 		fLibrarian->CancelCurrent();
+	if (fFetcher != nullptr)
+		fFetcher->CancelCurrent();
 	_SaveSettings();
 	// The main window's close box asks the application; now the windows
 	// may go.
@@ -299,6 +312,45 @@ App::_StoreItem(BMessage* message)
 		open.AddString("id", item.id.c_str());
 		BMessenger(fMainWindow).SendMessage(&open);
 	}
+	if (item.pending)
+		_FetchDetails(item);
+}
+
+
+void
+App::_FetchDetails(const MediaItem& item)
+{
+	for (const auto& entry : fFetching) {
+		if (entry.second == item.id)
+			return;
+	}
+	int32 token = sNextScriptToken++;
+	fFetching[token] = item.id;
+	BMessage request(kMsgCompleteItem);
+	request.AddString("item", ToJson(item).dump().c_str());
+	request.AddInt32("token", token);
+	BMessenger(fFetcher).SendMessage(&request, this);
+}
+
+
+void
+App::_DetailsFetched(const std::string& id, BMessage* message)
+{
+	MediaItem existing;
+	if (!fLibrary->Get(id, existing))
+		return;		// removed while it was looked up
+	json value = json::parse(message->GetString("item", "{}"), nullptr, false);
+	if (!value.is_object())
+		value = ToJson(existing);
+	const char* error = nullptr;
+	if (message->FindString("error", &error) == B_OK)
+		fprintf(stderr, "airCase: details of \"%s\" incomplete: %s\n",
+			existing.title.c_str(), error);
+	value["pending"] = false;
+	value["id"] = id;
+	BMessage store(kMsgStoreItem);
+	store.AddString("item", value.dump().c_str());
+	_StoreItem(&store);
 }
 
 
@@ -462,6 +514,13 @@ App::MessageReceived(BMessage* message)
 		case kMsgItemReady:
 		{
 			int32 token = message->GetInt32("token", 0);
+			auto fetching = fFetching.find(token);
+			if (fetching != fFetching.end()) {
+				std::string id = fetching->second;
+				fFetching.erase(fetching);
+				_DetailsFetched(id, message);
+				break;
+			}
 			if (token < kScriptTokenBase)
 				break;
 			const char* error = nullptr;

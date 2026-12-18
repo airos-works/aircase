@@ -41,7 +41,6 @@ private:
 	void _Results(BMessage* message);
 	void _AddChosen();
 	void _AddByHand();
-	void _ItemReady(BMessage* message);
 	void _UpdateButtons();
 	int32 _Type() const;
 

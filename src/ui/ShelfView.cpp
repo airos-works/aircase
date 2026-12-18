@@ -39,6 +39,7 @@ const float kPlankTop = 9;		// the top surface's share of it
 const float kSideMargin = 30;
 const float kItemGap = 22;
 const float kFriction = 3.2f;	// momentum decay per second (e^-k t)
+const uint32 kMsgPendingTick = 'pbar';
 
 }	// namespace
 
@@ -117,6 +118,7 @@ ShelfView::SetItems(const std::vector<MediaItem>& items, SortKey groupBy,
 	fPressed = -1;
 	_Layout();
 	SetScrollPosition(fScroll);
+	_UpdatePendingTicker();
 	Invalidate();
 }
 
@@ -438,6 +440,21 @@ ShelfView::Draw(BRect updateRect)
 	// Pressed and selected items, live.
 	SetDrawingMode(B_OP_ALPHA);
 	SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_OVERLAY);
+	// Items still being looked up: dimmed, with a moving bar.
+	float phase = touch::ReduceMotion() ? 0.3f
+		: (system_time() % 1000000) / 1e6f;
+	for (int32 i = 0; i < (int32)fItems.size(); i++) {
+		if (!fItems[i].pending)
+			continue;
+		BRect frame = _ViewFrame(i);
+		if (!frame.Intersects(updateRect))
+			continue;
+		SetHighColor(make_color(20, 10, 0, 70));
+		FillRect(frame);
+		skin::DrawBarberPole(this, _PendingBar(frame), phase);
+		SetDrawingMode(B_OP_ALPHA);
+		SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_OVERLAY);
+	}
 	if (fPressed >= 0) {
 		SetHighColor(make_color(0, 0, 0, 70));
 		FillRect(_ViewFrame(fPressed));
@@ -741,6 +758,31 @@ ShelfView::_ShowScrollIndicator()
 }
 
 
+BRect
+ShelfView::_PendingBar(BRect frame) const
+{
+	float inset = std::max(S(6), floorf(frame.Width() * 0.12f));
+	float height = std::clamp(floorf(frame.Height() * 0.07f), S(8), S(12));
+	float bottom = frame.bottom - std::max(S(8), floorf(frame.Height() * 0.08f));
+	return BRect(frame.left + inset, bottom - height, frame.right - inset, bottom);
+}
+
+
+void
+ShelfView::_UpdatePendingTicker()
+{
+	bool pending = false;
+	for (const MediaItem& item : fItems)
+		pending = pending || item.pending;
+	if (!pending || touch::ReduceMotion())
+		fPendingTicker.reset();
+	else if (fPendingTicker == nullptr) {
+		BMessage tick(kMsgPendingTick);
+		fPendingTicker.reset(new BMessageRunner(BMessenger(this), &tick, 40000));
+	}
+}
+
+
 void
 ShelfView::_StartMomentum()
 {
@@ -811,6 +853,18 @@ ShelfView::MessageReceived(BMessage* message)
 		case kMsgTick:
 			_Tick();
 			break;
+		case kMsgPendingTick:
+		{
+			BRect bounds = Bounds();
+			for (int32 i = 0; i < (int32)fItems.size(); i++) {
+				if (!fItems[i].pending)
+					continue;
+				BRect bar = _PendingBar(_ViewFrame(i)).InsetByCopy(-S(2), -S(2));
+				if (bar.Intersects(bounds))
+					Invalidate(bar);
+			}
+			break;
+		}
 		default:
 			BView::MessageReceived(message);
 	}

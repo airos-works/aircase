@@ -117,6 +117,9 @@ struct MediaItem {
 	std::vector<Medium> media;	// track lists (music) or contents (books)
 	std::vector<Person> creators;
 	UserData user;
+	// Added before its details came: they are being looked up (and are
+	// looked up again at the next start if airCase quit meanwhile).
+	bool pending = false;
 
 	int TrackCount() const;
 	int64_t TotalLengthMs() const;

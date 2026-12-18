@@ -343,13 +343,17 @@ AddWindow::_AddChosen()
 	std::string code = Trim(fCode->Text());
 	if (item.barcode.empty() && LooksLikeCode(code))
 		item.barcode = code;
-	fBusy = true;
-	fStatus->SetText(B_TRANSLATE("Fetching the details" B_UTF8_ELLIPSIS));
-	_UpdateButtons();
-	BMessage request(kMsgCompleteItem);
-	request.AddString("item", ToJson(item).dump().c_str());
-	request.AddInt32("token", ++fToken);
-	fApp.LibrarianMessenger().SendMessage(&request, this);
+	// It goes on the shelf now, as found; its details (tracks, cover,
+	// the artist) follow in the background.
+	item.id = Library::NewId();
+	item.added = Library::Now();
+	item.pending = true;
+	BMessage store(kMsgStoreItem);
+	store.AddString("item", ToJson(item).dump().c_str());
+	be_app->PostMessage(&store);
+	if (fMainWindow != nullptr)
+		fMainWindow->Activate();
+	PostMessage(B_QUIT_REQUESTED);
 }
 
 
@@ -383,22 +387,6 @@ AddWindow::_AddByHand()
 
 
 void
-AddWindow::_ItemReady(BMessage* message)
-{
-	if (message->GetInt32("token", 0) != fToken)
-		return;
-	fBusy = false;
-	BMessage store(kMsgStoreItem);
-	store.AddString("item", message->GetString("item", "{}"));
-	store.AddBool("open", true);
-	be_app->PostMessage(&store);
-	if (fMainWindow != nullptr)
-		fMainWindow->Activate();
-	PostMessage(B_QUIT_REQUESTED);
-}
-
-
-void
 AddWindow::MessageReceived(BMessage* message)
 {
 	if (fTouch != nullptr && fTouch->Handle(message))
@@ -419,9 +407,6 @@ AddWindow::MessageReceived(BMessage* message)
 			break;
 		case kMsgByHand:
 			_AddByHand();
-			break;
-		case kMsgItemReady:
-			_ItemReady(message);
 			break;
 		case kMsgTypeChanged:
 			_UpdateButtons();

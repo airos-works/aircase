@@ -53,6 +53,23 @@ TEST(PlayedDatesRoundTrip)
 }
 
 
+TEST(PendingRoundTrip)
+{
+	MediaItem item = Item("Rumours", MediaType::Vinyl, {});
+	item.pending = true;
+	json value = ToJson(item);
+	CHECK(value.value("pending", false));
+	MediaItem back;
+	FromJson(value, back);
+	CHECK(back.pending);
+	// Only pending items carry the field.
+	item.pending = false;
+	CHECK(!ToJson(item).contains("pending"));
+	FromJson(ToJson(item), back);
+	CHECK(!back.pending);
+}
+
+
 TEST(SortsByLastPlayed)
 {
 	Library library("/nonexistent-aircase-test");

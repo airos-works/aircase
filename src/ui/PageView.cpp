@@ -1069,7 +1069,17 @@ PageView::_DrawDetails(BView* target, BRect frame, float y)
 		S(170)), y + S(6) + buttonHeight);
 	BRect remove(refresh.right + S(10), refresh.top,
 		std::min(frame.right, refresh.right + S(10) + refresh.Width()), refresh.bottom);
-	if (fItem.source != "manual") {
+	if (fItem.pending) {
+		// The details are on their way (added from the Find window).
+		BFont note = skin::SerifFont(be_plain_font->Size(), B_ITALIC_FACE);
+		target->SetFont(&note);
+		target->SetHighColor(make_color(110, 85, 60));
+		font_height nm;
+		note.GetHeight(&nm);
+		target->DrawString(B_TRANSLATE("Looking up the details" B_UTF8_ELLIPSIS),
+			BPoint(refresh.left, refresh.top + (refresh.Height() + nm.ascent
+				- nm.descent) / 2));
+	} else if (fItem.source != "manual") {
 		skin::DrawLeatherButton(target, refresh, B_TRANSLATE("Look up again"),
 			false, false);
 		if (fRecordHits) {

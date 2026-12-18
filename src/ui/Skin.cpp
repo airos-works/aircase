@@ -630,6 +630,80 @@ DrawBrassPlate(BView* view, BRect frame, const char* text)
 
 
 void
+DrawBarberPole(BView* view, BRect bar, float phase)
+{
+	float radius = floorf(bar.Height() / 2);
+	view->PushState();
+	view->SetDrawingMode(B_OP_ALPHA);
+	view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_OVERLAY);
+	// Sunk into the cover a little: a shadow above, a highlight below.
+	view->SetHighColor(make_color(0, 0, 0, 110));
+	BRect sunk = bar.InsetByCopy(-S(1), -S(1));
+	float sunkRadius = sunk.Height() / 2;
+	view->FillRect(BRect(sunk.left + sunkRadius, sunk.top,
+		sunk.right - sunkRadius, sunk.bottom));
+	view->FillArc(BRect(sunk.left, sunk.top, sunk.left + 2 * sunkRadius,
+		sunk.bottom), 90, 180);
+	view->FillArc(BRect(sunk.right - 2 * sunkRadius, sunk.top, sunk.right,
+		sunk.bottom), 270, 180);
+	view->SetHighColor(make_color(255, 255, 255, 60));
+	view->StrokeLine(BPoint(bar.left + radius, bar.bottom + S(1)),
+		BPoint(bar.right - radius, bar.bottom + S(1)));
+
+	// The rounded track as a region, a row at a time.
+	BRegion track;
+	float middle = (bar.top + bar.bottom) / 2;
+	for (float y = bar.top; y <= bar.bottom; y++) {
+		float dy = std::min(radius, fabsf(y + 0.5f - middle - 0.5f));
+		float indent = radius - sqrtf(std::max(0.0f, radius * radius - dy * dy));
+		track.Include(BRect(roundf(bar.left + indent), y,
+			roundf(bar.right - indent), y));
+	}
+	view->PushState();
+	view->ConstrainClippingRegion(&track);
+	view->SetHighColor(make_color(246, 234, 206));
+	view->FillRect(bar);
+	// Stripes leaning right, a stripe and a gap per period.
+	float stripe = std::max(S(4), bar.Height() * 0.8f);
+	float period = stripe * 2;
+	float lean = bar.Height();
+	float offset = fmodf(phase, 1.0f) * period;
+	view->SetHighColor(make_color(196, 132, 62));
+	for (float x = bar.left - lean - period + offset; x < bar.right + period;
+			x += period) {
+		BPoint points[4] = {
+			BPoint(x + lean, bar.top), BPoint(x + lean + stripe, bar.top),
+			BPoint(x + stripe, bar.bottom + 1), BPoint(x, bar.bottom + 1) };
+		view->FillPolygon(points, 4);
+	}
+	// Gloss on the upper half, shade at the bottom.
+	BRect upper(bar.left, bar.top, bar.right, bar.top + bar.Height() / 2);
+	BGradientLinear gloss(upper.LeftTop(), upper.LeftBottom());
+	gloss.AddColor(make_color(255, 255, 255, 150), 0);
+	gloss.AddColor(make_color(255, 255, 255, 30), 255);
+	view->FillRect(upper, gloss);
+	BRect lower(bar.left, bar.top + bar.Height() * 0.6f, bar.right, bar.bottom);
+	BGradientLinear shade(lower.LeftTop(), lower.LeftBottom());
+	shade.AddColor(make_color(90, 50, 10, 0), 0);
+	shade.AddColor(make_color(90, 50, 10, 70), 255);
+	view->FillRect(lower, shade);
+	view->PopState();
+
+	// The rim (StrokeRoundRect fills its corners at this radius).
+	view->SetHighColor(make_color(92, 56, 24, 220));
+	view->StrokeLine(BPoint(bar.left + radius, bar.top),
+		BPoint(bar.right - radius, bar.top));
+	view->StrokeLine(BPoint(bar.left + radius, bar.bottom),
+		BPoint(bar.right - radius, bar.bottom));
+	view->StrokeArc(BRect(bar.left, bar.top, bar.left + 2 * radius, bar.bottom),
+		90, 180);
+	view->StrokeArc(BRect(bar.right - 2 * radius, bar.top, bar.right, bar.bottom),
+		270, 180);
+	view->PopState();
+}
+
+
+void
 DrawLeatherButton(BView* view, BRect frame, const char* label, bool pressed,
 	bool toggled, bool enabled, bool first, bool last)
 {

@@ -13,8 +13,11 @@ MiniDiscs and books, standing on wooden shelves.
   If the wrong pressing was picked, choose **Other edition**. If it should
   not be there, choose **Take it out**.
 - **No barcode?** Use **+** (Find an item) to search by title and artist
-  or author, or enter the item by hand. You can also open a picture of a
-  barcode, or drop one on the window.
+  or author, or enter the item by hand. **Add to case** puts it on the
+  shelf straight away, with a striped bar while its tracks, cover and
+  artist are looked up in the background, so you can go on to the next
+  one. (If airCase quits first, the lookup carries on at the next start.)
+  You can also open a picture of a barcode, or drop one on the window.
 - **The shelves.** Filter by kind (vinyl, CDs, tapes, MiniDiscs, books).
   Sort by date added, release date, kind, title, artist/author, or when
   you last listened to it or read it (most recent first, or least recent

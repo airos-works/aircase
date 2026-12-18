@@ -7,6 +7,7 @@
 #include <Application.h>
 #include <Messenger.h>
 
+#include <map>
 #include <memory>
 #include <string>
 
@@ -60,10 +61,17 @@ private:
 	void _SaveSettings();
 	void _Script(BMessage* message);
 	void _StoreItem(BMessage* message);
+	// Looks up a pending item's details in the background.
+	void _FetchDetails(const MediaItem& item);
+	void _DetailsFetched(const std::string& id, BMessage* message);
 
 	std::unique_ptr<Library> fLibrary;
 	std::unique_ptr<ImageCache> fImages;
 	Librarian* fLibrarian;
+	// The pending items' lookups, on their own thread so that searches
+	// need not wait for them; request token -> item id.
+	Librarian* fFetcher;
+	std::map<int32, std::string> fFetching;
 	MainWindow* fMainWindow;
 	BMessenger fScanWindow;
 	BMessenger fAddWindow;

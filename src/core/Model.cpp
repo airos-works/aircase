@@ -231,7 +231,7 @@ ToJson(const MediaItem& item)
 	json creators = json::array();
 	for (const Person& person : item.creators)
 		creators.push_back(ToJson(person));
-	return {
+	json value = {
 		{ "id", item.id }, { "type", MediaTypeKey(item.type) },
 		{ "title", item.title }, { "creator", item.creator },
 		{ "barcode", item.barcode }, { "released", item.released },
@@ -247,6 +247,9 @@ ToJson(const MediaItem& item)
 		{ "photoFile", item.photoFile }, { "media", media },
 		{ "creators", creators }, { "user", ToJson(item.user) }
 	};
+	if (item.pending)
+		value["pending"] = true;
+	return value;
 }
 
 
@@ -352,6 +355,9 @@ FromJson(const json& value, MediaItem& item)
 	item.coverUrl = String(value, "coverUrl");
 	item.coverFile = String(value, "coverFile");
 	item.photoFile = String(value, "photoFile");
+	auto pending = value.find("pending");
+	item.pending = pending != value.end() && pending->is_boolean()
+		&& pending->get<bool>();
 	item.media.clear();
 	auto media = value.find("media");
 	if (media != value.end() && media->is_array()) {
